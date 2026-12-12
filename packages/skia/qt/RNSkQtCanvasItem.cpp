@@ -95,6 +95,7 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
     }
     draw(surface_->getCanvas());
     textureDirty_ = true;
+    ++rasterCount_;
   }
   update();
   return true;
@@ -112,6 +113,11 @@ QImage RNSkQtCanvasItem::makeSnapshotLocked() const {
   }
   image.setDevicePixelRatio(devicePixelRatio());
   return image;
+}
+
+quint64 RNSkQtCanvasItem::rasterCount() const {
+  std::lock_guard<std::mutex> lock(rasterMutex_);
+  return rasterCount_;
 }
 
 QImage RNSkQtCanvasItem::makeSnapshot() const {

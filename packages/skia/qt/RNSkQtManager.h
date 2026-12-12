@@ -34,6 +34,14 @@ public:
   // Final host release: unregisters and drops any retained picture.
   void releasePictureView(size_t nativeId);
 
+  // Caps how often each canvas re-rasters, in frames per second; 0 (the
+  // default) draws every requested redraw. A redraw that comes sooner than
+  // one period after the canvas's last raster is deferred to the end of the
+  // period and then draws the latest picture. Resizes draw at once. Any
+  // thread; applies to attached and later canvases.
+  void setMaxRedrawRate(double framesPerSecond);
+  double maxRedrawRate() const;
+
   std::shared_ptr<RNSkManager> skiaManager() const;
   std::shared_ptr<RNSkQtPlatformContext> platformContext() const;
 

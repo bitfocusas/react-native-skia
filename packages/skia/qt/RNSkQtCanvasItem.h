@@ -36,6 +36,8 @@ public:
   int pixelHeight() const;
   bool renderToCanvas(const DrawCallback &draw);
   QImage makeSnapshot() const;
+  // How many times renderToCanvas() drew, for tests and diagnostics.
+  quint64 rasterCount() const;
 
   // Host calls this on detach; destruction releases any remaining id too.
   Q_INVOKABLE void releaseNativeId();
@@ -66,6 +68,7 @@ private:
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
   bool textureDirty_ = true;
+  quint64 rasterCount_ = 0;
 };
 
 } // namespace RNSkia
