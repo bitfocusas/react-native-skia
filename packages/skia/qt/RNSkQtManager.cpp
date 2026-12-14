@@ -1,11 +1,16 @@
 #include "RNSkQtManager.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
 
 #include <QMetaObject>
 #include <QPointer>
+#include <QTimer>
 
 #include "RNSkManager.h"
 #include "RNSkPictureView.h"
@@ -31,26 +36,91 @@ float requirePixelDensity(float pixelDensity) {
   return pixelDensity;
 }
 
+double nowMs() {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Created and used on the GUI thread, where RNSkView schedules its draws.
 class RNSkQtCanvasProvider final : public RNSkCanvasProvider {
 public:
-  explicit RNSkQtCanvasProvider(RNSkQtCanvasItem *item)
+  RNSkQtCanvasProvider(RNSkQtCanvasItem *item,
+                       std::shared_ptr<std::atomic<double>> maxRedrawRate)
       : RNSkCanvasProvider([item = QPointer<RNSkQtCanvasItem>(item)]() {
           if (item != nullptr) {
             item->requestRedraw();
           }
         }),
-        item_(item) {}
+        item_(item), maxRedrawRate_(std::move(maxRedrawRate)) {}
+
+  ~RNSkQtCanvasProvider() {
+    // The timer is the item's child; the provider can die on another thread.
+    if (deferred_ != nullptr) {
+      deferred_->deleteLater();
+    }
+  }
+
+  void setView(std::weak_ptr<RNSkView> view) { view_ = std::move(view); }
 
   int getWidth() override { return item_ == nullptr ? 0 : item_->pixelWidth(); }
   int getHeight() override {
     return item_ == nullptr ? 0 : item_->pixelHeight();
   }
   bool renderToCanvas(const std::function<void(SkCanvas *)> &draw) override {
-    return item_ != nullptr && item_->renderToCanvas(draw);
+    if (item_ == nullptr) {
+      return false;
+    }
+    const auto rate = maxRedrawRate_->load();
+    const auto width = item_->pixelWidth();
+    const auto height = item_->pixelHeight();
+    const auto resized = width != drawnWidth_ || height != drawnHeight_;
+    if (rate > 0 && !resized && lastRasterMs_ > 0) {
+      const auto periodMs = 1000.0 / rate;
+      // A little slack for timer jitter, so a steady stream at the cap is
+      // not pushed to every other period.
+      const auto wait = lastRasterMs_ + periodMs - nowMs();
+      if (wait > 1.0) {
+        defer(wait);
+        return true;
+      }
+    }
+    if (deferred_ != nullptr) {
+      deferred_->stop();
+    }
+    lastRasterMs_ = nowMs();
+    drawnWidth_ = width;
+    drawnHeight_ = height;
+    return item_->renderToCanvas(draw);
   }
 
 private:
+  void defer(double waitMs) {
+    if (deferred_ == nullptr) {
+      deferred_ = new QTimer(item_);
+      deferred_->setTimerType(Qt::PreciseTimer);
+      deferred_->setSingleShot(true);
+      QObject::connect(deferred_, &QTimer::timeout, deferred_,
+                       [view = view_]() {
+                         // Draws the picture current now, not the one that
+                         // was deferred.
+                         if (const auto strong = view.lock()) {
+                           strong->redraw();
+                         }
+                       });
+    }
+    if (!deferred_->isActive()) {
+      deferred_->start(static_cast<int>(std::ceil(waitMs)));
+    }
+  }
+
   QPointer<RNSkQtCanvasItem> item_;
+  std::shared_ptr<std::atomic<double>> maxRedrawRate_;
+  std::weak_ptr<RNSkView> view_;
+  QPointer<QTimer> deferred_;
+  double lastRasterMs_ = 0;
+  int drawnWidth_ = -1;
+  int drawnHeight_ = -1;
 };
 
 } // namespace
@@ -108,6 +178,8 @@ public:
   // Pictures of detached, not yet released views. Picture payload stays
   // JSI-owned elsewhere; this keeps only the last drawn reference.
   std::unordered_map<size_t, sk_sp<SkPicture>> retainedPictures;
+  std::shared_ptr<std::atomic<double>> maxRedrawRate =
+      std::make_shared<std::atomic<double>>(0.0);
 };
 
 RNSkQtManager::RNSkQtManager(
@@ -133,8 +205,10 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
     impl_->retainedPictures.erase(found);
   }
 
-  auto provider = std::make_shared<RNSkQtCanvasProvider>(item);
+  auto provider =
+      std::make_shared<RNSkQtCanvasProvider>(item, impl_->maxRedrawRate);
   auto view = std::make_shared<RNSkPictureView>(impl_->context, provider);
+  provider->setView(view);
   view->setNativeId(nativeId);
   if (retained != nullptr) {
     // Restore before registration: pending JS properties applied by
@@ -178,6 +252,17 @@ void RNSkQtManager::detachPictureView(size_t nativeId) {
 void RNSkQtManager::releasePictureView(size_t nativeId) {
   (void)impl_->detach(nativeId);
   impl_->retainedPictures.erase(nativeId);
+}
+
+void RNSkQtManager::setMaxRedrawRate(double framesPerSecond) {
+  impl_->maxRedrawRate->store(
+      std::isfinite(framesPerSecond) && framesPerSecond > 0
+          ? std::min(framesPerSecond, 1000.0)
+          : 0.0);
+}
+
+double RNSkQtManager::maxRedrawRate() const {
+  return impl_->maxRedrawRate->load();
 }
 
 std::shared_ptr<RNSkManager> RNSkQtManager::skiaManager() const {
