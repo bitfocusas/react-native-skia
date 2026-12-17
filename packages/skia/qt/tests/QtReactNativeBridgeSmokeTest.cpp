@@ -1,6 +1,8 @@
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <QGuiApplication>
@@ -241,6 +243,34 @@ private slots:
     QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0).alpha(), 0);
   }
 
+  // JS can change the picture after a raster has read it. What that raster
+  // draws decides whether the redraw rate counts it.
+  void redrawRateCountsThePictureThatWasDrawn_data() {
+    QTest::addColumn<bool>("hadPicture");
+    QTest::newRow("first picture set meanwhile") << false;
+    QTest::newRow("picture taken away meanwhile") << true;
+  }
+  void redrawRateCountsThePictureThatWasDrawn() {
+    QFETCH(bool, hadPicture);
+    Canvas canvas(48);
+    canvas.manager.setMaxRedrawRate(0.1);
+    if (hadPicture)
+      setPicture(48, SK_ColorRED);
+    canvas.renderAndMeanwhile([&canvas, hadPicture] {
+      if (hadPicture)
+        canvas.renderer()->setPicture(nullptr);
+      else
+        setPicture(48, SK_ColorRED);
+    });
+    const auto drawn = [&canvas] {
+      return canvas.item.makeSnapshot().pixelColor(0, 0);
+    };
+    QCOMPARE(drawn().alpha(), hadPicture ? 255 : 0);
+    // The first picture comes at once. Clearing waits behind the real raster.
+    QCoreApplication::processEvents();
+    QCOMPARE(drawn(), QColor(Qt::red));
+  }
+
   // Where no frame comes soon, the event loop draws. The first frame then adds
   // no raster.
   void newShapesAreDrawnWithoutAFrame_data() {
@@ -305,6 +335,33 @@ private slots:
   }
 
 private:
+  // Runs `meanwhile` once the renderer has read its picture, then hands the
+  // draw on to the canvas's own provider.
+  class InterruptedProvider final : public RNSkCanvasProvider {
+  public:
+    InterruptedProvider(std::shared_ptr<RNSkCanvasProvider> target,
+                        std::function<void()> meanwhile)
+        : RNSkCanvasProvider([] {}), target_(std::move(target)),
+          meanwhile_(std::move(meanwhile)) {}
+    int getWidth() override { return target_->getWidth(); }
+    int getHeight() override { return target_->getHeight(); }
+    bool renderToCanvas(const std::function<void(SkCanvas *)> &draw) override {
+      meanwhile_();
+      return target_->renderToCanvas(draw);
+    }
+
+  private:
+    std::shared_ptr<RNSkCanvasProvider> target_;
+    std::function<void()> meanwhile_;
+  };
+
+  // Reaches the protected provider of a view.
+  struct ProviderAccess : RNSkPictureView {
+    static std::shared_ptr<RNSkCanvasProvider> of(RNSkView &view) {
+      return (view.*&ProviderAccess::getCanvasProvider)();
+    }
+  };
+
   // A 40x40 canvas at the corner of a window that is not shown yet.
   struct Canvas {
     explicit Canvas(int nativeId) : id(nativeId) {
@@ -326,6 +383,10 @@ private:
     std::shared_ptr<RNSkPictureRenderer> renderer() const {
       return std::static_pointer_cast<RNSkPictureRenderer>(
           view()->getRenderer());
+    }
+    void renderAndMeanwhile(std::function<void()> meanwhile) const {
+      renderer()->renderImmediate(std::make_shared<InterruptedProvider>(
+          ProviderAccess::of(*view()), std::move(meanwhile)));
     }
 
     int id;

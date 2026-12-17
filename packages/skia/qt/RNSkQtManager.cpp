@@ -86,21 +86,16 @@ public:
       deferred_->stop();
     }
     // Before its first picture a canvas draws nothing. That does not count, or
-    // the picture would wait for a period.
-    if (hasPicture()) {
+    // the picture would wait for a period. Ask the draw itself: JS can have
+    // changed the renderer's picture since.
+    const auto *pictureDraw = draw.target<RNSkPictureDraw>();
+    if (pictureDraw == nullptr || pictureDraw->picture != nullptr) {
       lastRasterMs_ = nowMs();
     }
     return item_->renderToCanvas(draw);
   }
 
 private:
-  bool hasPicture() const {
-    const auto view = view_.lock();
-    return view != nullptr &&
-           std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
-                   ->getPicture() != nullptr;
-  }
-
   void defer(double waitMs) {
     if (deferred_ == nullptr) {
       deferred_ = new QTimer(item_);
