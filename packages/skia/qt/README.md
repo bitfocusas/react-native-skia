@@ -111,6 +111,8 @@ Host must connect lifecycle signals before assigning ID:
   geometry/device-pixel-ratio change.
 - `redrawRequested(id)`: emitted by `requestRedraw()`. Host renders through
   `renderToCanvas()` then Qt schedules scene-graph update.
+- `roundedClipChanged()`: `setRoundedClip()` got a new value. Emitted before
+  the `redrawRequested(id)` it causes.
 
 `releaseNativeId()` is explicit unmount path. `RNSkQtCanvasItem` also releases
 remaining ID during destruction. `renderToCanvas()` remains native C++ API;
@@ -124,7 +126,7 @@ and verifies Skia frame via offscreen `QQuickView::grabWindow()`.
 
 ## Clipping by ancestor items
 
-`RNSkQtCanvasItem` sets no clip and no layer of its own. Its frame is one
+By default `RNSkQtCanvasItem` sets no clip and no layer of its own. Its frame is one
 `QSGSimpleTextureNode` covering `boundingRect()`, so ancestor scene-graph clip
 nodes (for example a React Native Qt View with `overflow: 'hidden'`) clip it
 like any other item, on the software and RHI renderers, through redraws and
@@ -132,6 +134,14 @@ resizes. A future GPU path must keep that: render into a texture node (the
 preferred option, which stays an ordinary clipped node), or, if it uses a
 `QSGRenderNode`, honour the `RenderState` scissor and stencil Qt passes to
 `render()`; a render node that ignores them draws outside clipped ancestors.
+
+An ancestor that clips to a rounded shape with the stencil leaves a hard edge.
+`setRoundedClip()` takes that shape, in item coordinates, and every draw then
+stays inside it with antialiased edges: the surface is cleared first, since a
+`clear` inside the callback respects the clip. Without a rounded clip the
+callback gets the surface as the last draw left it. `RNSkQtManager` draws a new
+clip at once, ahead of the event loop and of `setMaxRedrawRate()`, so that a
+clip following a moving item is in the same frame as the move.
 
 ## React Native Qt host bridge (explicit opt-in)
 

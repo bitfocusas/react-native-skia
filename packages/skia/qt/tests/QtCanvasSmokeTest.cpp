@@ -2,10 +2,12 @@
 
 #include <QGuiApplication>
 #include <QQuickWindow>
+#include <QtTest/QSignalSpy>
 #include <QtTest/QTest>
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
+#include "include/core/SkRRect.h"
 
 namespace {
 
@@ -83,6 +85,88 @@ private slots:
                      [&resizes] { ++resizes; });
     delete item;
     QCOMPARE(resizes, 0);
+  }
+
+  void roundedClipClearsOutside() {
+    RNSkia::RNSkQtCanvasItem item;
+    item.setWidth(40);
+    item.setHeight(40);
+    const auto draw = [&item] {
+      // What the picture renderer does: its clear respects the clip.
+      return item.renderToCanvas([](SkCanvas *canvas) {
+        canvas->clear(SK_ColorTRANSPARENT);
+        canvas->drawColor(SK_ColorRED);
+      });
+    };
+    QVERIFY(draw());
+    const QImage square = item.makeSnapshot();
+    QCOMPARE(square.pixelColor(0, 0).alpha(), 255);
+
+    item.setRoundedClip(SkRRect::MakeRectXY(SkRect::MakeWH(40, 40), 12, 12));
+    QVERIFY(draw());
+    const QImage rounded = item.makeSnapshot();
+    for (const QPoint corner :
+         {QPoint(0, 0), QPoint(39, 0), QPoint(39, 39), QPoint(0, 39)}) {
+      QCOMPARE(rounded.pixelColor(corner).alpha(), 0);
+    }
+    QCOMPARE(rounded.pixelColor(20, 0), square.pixelColor(20, 0));
+    QCOMPARE(rounded.pixelColor(20, 20), square.pixelColor(20, 20));
+    int partial = 0;
+    for (int y = 0; y < 12; ++y) {
+      for (int x = 0; x < 12; ++x) {
+        const int alpha = rounded.pixelColor(x, y).alpha();
+        partial += alpha > 20 && alpha < 235;
+      }
+    }
+    QVERIFY(partial > 0);
+
+    // A moved clip leaves nothing of the old one behind.
+    item.setRoundedClip(
+        SkRRect::MakeRectXY(SkRect::MakeXYWH(-20, 0, 40, 40), 12, 12));
+    QVERIFY(draw());
+    const QImage moved = item.makeSnapshot();
+    QCOMPARE(moved.pixelColor(0, 0).alpha(), 255);
+    QCOMPARE(moved.pixelColor(30, 20).alpha(), 0);
+
+    item.setRoundedClip(std::nullopt);
+    QVERIFY(draw());
+    QCOMPARE(item.makeSnapshot(), square);
+  }
+
+  // Without a clip the callback gets the surface as the last draw left it.
+  void drawsWithoutAClipAreNotCleared() {
+    RNSkia::RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    QVERIFY(item.renderToCanvas(
+        [](SkCanvas *canvas) { canvas->clear(SK_ColorRED); }));
+    int saves = -1;
+    QVERIFY(item.renderToCanvas(
+        [&saves](SkCanvas *canvas) { saves = canvas->getSaveCount(); }));
+    QCOMPARE(saves, 1);
+    QCOMPARE(item.makeSnapshot().pixelColor(0, 0),
+             QColor::fromRgba(SK_ColorRED));
+  }
+
+  void onlyANewRoundedClipRequestsARedraw() {
+    RNSkia::RNSkQtCanvasItem item;
+    item.setWidth(40);
+    item.setHeight(40);
+    QSignalSpy redraws(&item, &RNSkia::RNSkQtCanvasItem::redrawRequested);
+    QSignalSpy clips(&item, &RNSkia::RNSkQtCanvasItem::roundedClipChanged);
+    const auto clip = SkRRect::MakeRectXY(SkRect::MakeWH(40, 40), 12, 12);
+    item.setRoundedClip(std::nullopt);
+    QCOMPARE(redraws.count(), 0);
+    item.setRoundedClip(clip);
+    QCOMPARE(redraws.count(), 1);
+    QCOMPARE(clips.count(), 1);
+    QVERIFY(item.roundedClip() == clip);
+    item.setRoundedClip(clip);
+    QCOMPARE(redraws.count(), 1);
+    item.setRoundedClip(std::nullopt);
+    QCOMPARE(redraws.count(), 2);
+    QCOMPARE(clips.count(), 2);
+    QVERIFY(!item.roundedClip());
   }
 };
 

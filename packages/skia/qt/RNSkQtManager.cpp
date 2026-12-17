@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -74,8 +75,10 @@ public:
     const auto rate = maxRedrawRate_->load();
     const auto width = item_->pixelWidth();
     const auto height = item_->pixelHeight();
-    const auto resized = width != drawnWidth_ || height != drawnHeight_;
-    if (rate > 0 && !resized && lastRasterMs_ > 0) {
+    const auto clip = item_->roundedClip();
+    const auto reshaped =
+        width != drawnWidth_ || height != drawnHeight_ || clip != drawnClip_;
+    if (rate > 0 && !reshaped && lastRasterMs_ > 0) {
       const auto periodMs = 1000.0 / rate;
       // A little slack for timer jitter, so a steady stream at the cap is
       // not pushed to every other period.
@@ -91,6 +94,7 @@ public:
     lastRasterMs_ = nowMs();
     drawnWidth_ = width;
     drawnHeight_ = height;
+    drawnClip_ = clip;
     return item_->renderToCanvas(draw);
   }
 
@@ -121,6 +125,7 @@ private:
   double lastRasterMs_ = 0;
   int drawnWidth_ = -1;
   int drawnHeight_ = -1;
+  std::optional<SkRRect> drawnClip_;
 };
 
 } // namespace
@@ -133,6 +138,7 @@ public:
     QMetaObject::Connection releasedConnection;
     QMetaObject::Connection destroyedConnection;
     QMetaObject::Connection resizedConnection;
+    QMetaObject::Connection clippedConnection;
   };
 
   Impl(facebook::jsi::Runtime &runtime,
@@ -151,6 +157,7 @@ public:
       QObject::disconnect(attached.releasedConnection);
       QObject::disconnect(attached.destroyedConnection);
       QObject::disconnect(attached.resizedConnection);
+      QObject::disconnect(attached.clippedConnection);
       manager->unregisterSkiaView(nativeId);
     }
   }
@@ -164,6 +171,7 @@ public:
     QObject::disconnect(found->second.releasedConnection);
     QObject::disconnect(found->second.destroyedConnection);
     QObject::disconnect(found->second.resizedConnection);
+    QObject::disconnect(found->second.clippedConnection);
     auto picture = std::static_pointer_cast<RNSkPictureRenderer>(
                        found->second.view->getRenderer())
                        ->getPicture();
@@ -237,6 +245,13 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
       [weakView](int, int) {
         if (const auto view = weakView.lock())
           view->requestRedraw();
+      });
+  // Not queued: a clip that follows a moving item belongs in the frame that
+  // shows the move.
+  attached.clippedConnection = QObject::connect(
+      item, &RNSkQtCanvasItem::roundedClipChanged, item, [weakView] {
+        if (const auto view = weakView.lock())
+          view->redraw();
       });
   impl_->views.emplace(nativeId, std::move(attached));
 }

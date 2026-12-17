@@ -122,6 +122,44 @@ private slots:
     manager.releasePictureView(43);
     item.releaseNativeId();
   }
+
+  // A clip that follows a moving item has to be in the frame that shows the
+  // move, so it waits neither for the event loop nor for the redraw rate.
+  void newRoundedClipDrawsAtOnce() {
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtCanvasItem item;
+    item.setWidth(40);
+    item.setHeight(40);
+    item.setNativeId(44);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    manager.attachPictureView(44, &item);
+    SkPictureRecorder recorder;
+    recorder.beginRecording(40, 40)->drawColor(SK_ColorRED);
+    std::static_pointer_cast<RNSkPictureRenderer>(
+        ViewRegistry::getInstance().getView(44)->getRenderer())
+        ->setPicture(recorder.finishRecordingAsPicture());
+    QTRY_COMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
+
+    manager.setMaxRedrawRate(0.1);
+    const auto before = item.rasterCount();
+    const auto clip = SkRRect::MakeRectXY(SkRect::MakeWH(40, 40), 12, 12);
+    item.setRoundedClip(clip);
+    QCOMPARE(item.rasterCount(), before + 1);
+    QCOMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 0);
+    QCOMPARE(item.makeSnapshot().pixelColor(20, 20).alpha(), 255);
+    item.setRoundedClip(clip);
+    QCOMPARE(item.rasterCount(), before + 1);
+    item.setRoundedClip(std::nullopt);
+    QCOMPARE(item.rasterCount(), before + 2);
+    QCOMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
+
+    manager.releasePictureView(44);
+    item.setRoundedClip(clip);
+    QCOMPARE(item.rasterCount(), before + 2);
+    item.releaseNativeId();
+  }
 };
 
 } // namespace RNSkia

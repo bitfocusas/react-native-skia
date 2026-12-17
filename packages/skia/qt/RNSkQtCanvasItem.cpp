@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
 
 #include "include/core/SkCanvas.h"
+#include "include/core/SkColor.h"
 #include "include/core/SkImageInfo.h"
+#include "include/core/SkMatrix.h"
 #include "include/core/SkSurface.h"
 
 namespace RNSkia {
@@ -97,12 +100,52 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
     if (surface_ == nullptr) {
       return false;
     }
-    draw(surface_->getCanvas());
+    drawLocked(draw);
     textureDirty_ = true;
     ++rasterCount_;
   }
   update();
   return true;
+}
+
+void RNSkQtCanvasItem::setRoundedClip(std::optional<SkRRect> clip) {
+  {
+    std::lock_guard<std::mutex> lock(rasterMutex_);
+    if (roundedClip_ == clip) {
+      return;
+    }
+    roundedClip_ = std::move(clip);
+  }
+  emit roundedClipChanged();
+  requestRedraw();
+}
+
+std::optional<SkRRect> RNSkQtCanvasItem::roundedClip() const {
+  std::lock_guard<std::mutex> lock(rasterMutex_);
+  return roundedClip_;
+}
+
+void RNSkQtCanvasItem::drawLocked(const DrawCallback &draw) {
+  auto *canvas = surface_->getCanvas();
+  if (!roundedClip_) {
+    draw(canvas);
+    return;
+  }
+  // The callback's own clear respects the clip and would leave the last
+  // frame's pixels outside it.
+  canvas->clear(SK_ColorTRANSPARENT);
+  // The texture is stretched over the item, so this is where a point of the
+  // item is in it.
+  const auto toPixels =
+      SkMatrix::Scale(static_cast<float>(pixelWidth_ / width()),
+                      static_cast<float>(pixelHeight_ / height()));
+  SkAutoCanvasRestore restore(canvas, true);
+  if (SkRRect clip; roundedClip_->transform(toPixels, &clip)) {
+    canvas->clipRRect(clip, true);
+  } else {
+    canvas->clipRect(SkRect::MakeEmpty()); // an empty shape has no transform
+  }
+  draw(canvas);
 }
 
 QImage RNSkQtCanvasItem::makeSnapshotLocked() const {

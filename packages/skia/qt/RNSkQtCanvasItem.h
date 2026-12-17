@@ -2,10 +2,12 @@
 
 #include <functional>
 #include <mutex>
+#include <optional>
 
 #include <QImage>
 #include <QQuickItem>
 
+#include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
 
 class QSGNode;
@@ -35,6 +37,13 @@ public:
   int pixelWidth() const;
   int pixelHeight() const;
   bool renderToCanvas(const DrawCallback &draw);
+  // Keeps every draw inside `clip`, in item coordinates, with smooth edges and
+  // transparent pixels outside. For a host that clips this item to a rounded
+  // shape with a hard edge, as a stencil does. A new value emits
+  // roundedClipChanged() and requests a redraw. The old shape stays until the
+  // host has drawn; RNSkQtManager draws at once. GUI thread.
+  void setRoundedClip(std::optional<SkRRect> clip);
+  std::optional<SkRRect> roundedClip() const;
   QImage makeSnapshot() const;
   // How many times renderToCanvas() drew, for tests and diagnostics.
   quint64 rasterCount() const;
@@ -49,6 +58,7 @@ signals:
   void nativeIdReleased(int nativeId);
   void surfaceSizeChanged(int pixelWidth, int pixelHeight);
   void redrawRequested(int nativeId);
+  void roundedClipChanged();
 
 protected:
   void geometryChange(const QRectF &newGeometry,
@@ -58,12 +68,14 @@ protected:
 
 private:
   bool ensureRasterSurface();
+  void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
   qreal devicePixelRatio() const;
 
   // GUI draw/resize and scene-graph snapshot can run on different threads.
   mutable std::mutex rasterMutex_;
   sk_sp<SkSurface> surface_;
+  std::optional<SkRRect> roundedClip_;
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
