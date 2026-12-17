@@ -1,6 +1,7 @@
 #include "RNSkQtCanvasItem.h"
 
 #include <QGuiApplication>
+#include <QQuickWindow>
 #include <QtTest/QTest>
 
 #include "include/core/SkCanvas.h"
@@ -65,6 +66,23 @@ private slots:
     QCOMPARE(resized.size(), QSize(64, 40));
     QVERIFY(hasNonTransparentPixel(resized));
     QCOMPARE(resized.pixelColor(0, 0), QColor::fromRgba(SK_ColorBLUE));
+  }
+
+  // Its own CTest entry runs this at device pixel ratio 2. Leaving the window
+  // reads as ratio 1 there, a new surface size.
+  void destructionInAWindowLeavesTheSurfaceAlone() {
+    QQuickWindow window;
+    window.resize(40, 40);
+    window.show();
+    auto *item = new RNSkia::RNSkQtCanvasItem;
+    item->setParentItem(window.contentItem());
+    item->setWidth(40);
+    item->setHeight(40);
+    int resizes = 0;
+    QObject::connect(item, &RNSkia::RNSkQtCanvasItem::surfaceSizeChanged,
+                     [&resizes] { ++resizes; });
+    delete item;
+    QCOMPARE(resizes, 0);
   }
 };
 

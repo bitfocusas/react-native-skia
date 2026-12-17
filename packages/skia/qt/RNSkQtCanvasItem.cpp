@@ -22,7 +22,11 @@ RNSkQtCanvasItem::RNSkQtCanvasItem() {
   });
 }
 
-RNSkQtCanvasItem::~RNSkQtCanvasItem() { releaseNativeId(); }
+RNSkQtCanvasItem::~RNSkQtCanvasItem() {
+  // ~QQuickItem leaves the window after the members are gone.
+  disconnect(this, &QQuickItem::windowChanged, this, nullptr);
+  releaseNativeId();
+}
 
 qreal RNSkQtCanvasItem::devicePixelRatio() const {
   return window() == nullptr ? 1.0 : window()->effectiveDevicePixelRatio();
