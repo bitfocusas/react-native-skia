@@ -182,7 +182,7 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw, bool blank) {
   return true;
 }
 
-void RNSkQtCanvasItem::setRoundedClip(std::optional<SkRRect> clip) {
+void RNSkQtCanvasItem::setRoundedClip(std::optional<RoundedClip> clip) {
   {
     std::lock_guard<std::mutex> lock(rasterMutex_);
     if (roundedClip_ == clip) {
@@ -194,7 +194,8 @@ void RNSkQtCanvasItem::setRoundedClip(std::optional<SkRRect> clip) {
   requestShapeDraw();
 }
 
-std::optional<SkRRect> RNSkQtCanvasItem::roundedClip() const {
+std::optional<RNSkQtCanvasItem::RoundedClip>
+RNSkQtCanvasItem::roundedClip() const {
   std::lock_guard<std::mutex> lock(rasterMutex_);
   return roundedClip_;
 }
@@ -214,7 +215,10 @@ void RNSkQtCanvasItem::drawLocked(const DrawCallback &draw) {
       SkMatrix::Scale(static_cast<float>(pixelWidth_ / width()),
                       static_cast<float>(pixelHeight_ / height()));
   SkAutoCanvasRestore restore(canvas, true);
-  if (SkRRect clip; roundedClip_->transform(toPixels, &clip)) {
+  if (const auto *path = std::get_if<SkPath>(&*roundedClip_)) {
+    canvas->clipPath(path->makeTransform(toPixels), true);
+  } else if (SkRRect clip;
+             std::get<SkRRect>(*roundedClip_).transform(toPixels, &clip)) {
     canvas->clipRRect(clip, true);
   } else {
     canvas->clipRect(SkRect::MakeEmpty()); // an empty shape has no transform

@@ -3,12 +3,14 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <variant>
 
 #include <QImage>
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
 
+#include "include/core/SkPath.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
 
@@ -27,6 +29,10 @@ class RNSkQtCanvasItem : public QQuickItem {
 
 public:
   using DrawCallback = std::function<void(SkCanvas *)>;
+  // A path is for shapes that no SkRRect describes. SkRRect scales radii down
+  // until they fit its rectangle, and the inner edge of an uneven border can
+  // have radii that do not.
+  using RoundedClip = std::variant<SkRRect, SkPath>;
 
   RNSkQtCanvasItem();
   ~RNSkQtCanvasItem() override;
@@ -40,16 +46,16 @@ public:
   int pixelHeight() const;
   // `blank` says that `draw` leaves the surface transparent; see isBlank().
   bool renderToCanvas(const DrawCallback &draw, bool blank = false);
-  // The last draw was a blank one, and the size and the clip are still the same.
-  // Another blank draw would change nothing. GUI thread.
+  // The last draw was a blank one, and the size and the clip are still the
+  // same. Another blank draw would change nothing. GUI thread.
   bool isBlank() const;
   // Keeps every draw inside `clip`, in item coordinates, with smooth edges and
   // transparent pixels outside. For a host that clips this item to a rounded
   // shape with a hard edge, as a stencil does. A new value emits
   // roundedClipChanged() and requests a redraw. The old shape stays until the
   // host has drawn; see newShapeNeedsDraw(). GUI thread.
-  void setRoundedClip(std::optional<SkRRect> clip);
-  std::optional<SkRRect> roundedClip() const;
+  void setRoundedClip(std::optional<RoundedClip> clip);
+  std::optional<RoundedClip> roundedClip() const;
   // The surface size or the rounded clip is not the one last drawn. GUI thread.
   bool hasNewShape() const;
   QImage makeSnapshot() const;
@@ -102,8 +108,8 @@ private:
   // GUI draw/resize and scene-graph snapshot can run on different threads.
   mutable std::mutex rasterMutex_;
   sk_sp<SkSurface> surface_;
-  std::optional<SkRRect> roundedClip_;
-  std::optional<SkRRect> drawnRoundedClip_;
+  std::optional<RoundedClip> roundedClip_;
+  std::optional<RoundedClip> drawnRoundedClip_;
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;

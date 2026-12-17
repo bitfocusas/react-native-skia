@@ -1,5 +1,7 @@
 #include "RNSkQtCanvasItem.h"
 
+#include <cmath>
+
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QtTest/QSignalSpy>
@@ -7,6 +9,7 @@
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkRRect.h"
 
 namespace {
@@ -156,6 +159,46 @@ private slots:
     QCOMPARE(item.makeSnapshot(), square);
   }
 
+  // For shapes that are not an SkRRect, here a 20x40 box whose top left curve
+  // runs past its top right corner.
+  void roundedClipTakesAPath() {
+    RNSkia::RNSkQtCanvasItem item;
+    item.setWidth(40);
+    item.setHeight(40);
+    const auto draw = [&item] {
+      return item.renderToCanvas(
+          [](SkCanvas *canvas) { canvas->drawColor(SK_ColorRED); });
+    };
+    item.setRoundedClip(SkRRect::MakeOval(SkRect::MakeWH(40, 40)));
+    QVERIFY(draw());
+    const auto clip = SkPathBuilder()
+                          .moveTo(0, 40)
+                          .arcTo(SkRect::MakeWH(80, 80), 180, 60, false)
+                          .lineTo(20, 40)
+                          .close()
+                          .detach();
+    item.setRoundedClip(clip);
+    QVERIFY(item.hasNewShape());
+    QVERIFY(draw());
+    QVERIFY(!item.hasNewShape());
+    item.setRoundedClip(SkPath(clip));
+    QVERIFY(!item.hasNewShape());
+    const auto image = item.makeSnapshot();
+    int partial = 0;
+    for (int y = 0; y < 40; ++y) {
+      for (int x = 0; x < 40; ++x) {
+        const int alpha = image.pixelColor(x, y).alpha();
+        const auto distance = std::hypot(39.5 - x, 39.5 - y) - 40;
+        const bool outside = x >= 20 || distance > 0.8;
+        if (outside || distance < -0.8) {
+          QCOMPARE(alpha, outside ? 0 : 255);
+        }
+        partial += alpha > 20 && alpha < 235;
+      }
+    }
+    QVERIFY(partial > 10);
+  }
+
   // Without a clip the callback gets the surface as the last draw left it.
   void drawsWithoutAClipAreNotCleared() {
     RNSkia::RNSkQtCanvasItem item;
@@ -183,7 +226,7 @@ private slots:
     item.setRoundedClip(clip);
     QCOMPARE(redraws.count(), 1);
     QCOMPARE(clips.count(), 1);
-    QVERIFY(item.roundedClip() == clip);
+    QVERIFY(item.roundedClip() == RNSkia::RNSkQtCanvasItem::RoundedClip(clip));
     item.setRoundedClip(clip);
     QCOMPARE(redraws.count(), 1);
     item.setRoundedClip(std::nullopt);

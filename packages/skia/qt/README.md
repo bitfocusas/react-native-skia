@@ -144,7 +144,8 @@ preferred option, which stays an ordinary clipped node), or, if it uses a
 `render()`; a render node that ignores them draws outside clipped ancestors.
 
 An ancestor that clips to a rounded shape with the stencil leaves a hard edge.
-`setRoundedClip()` takes that shape, in item coordinates, and every draw then
+`setRoundedClip()` takes that shape, in item coordinates, as an `SkRRect` or, when
+no `SkRRect` describes it, as an `SkPath`. Every draw then
 stays inside it with antialiased edges: the surface is cleared first, since a
 `clear` inside the callback respects the clip. Without a rounded clip the
 callback gets the surface as the last draw left it.
