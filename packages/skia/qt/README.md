@@ -114,9 +114,10 @@ Host must connect lifecycle signals before assigning ID:
 - `roundedClipChanged()`: `setRoundedClip()` got a new value. Emitted before
   the `redrawRequested(id)` it causes.
 - `newShapeNeedsDraw()`: nothing has drawn this surface size or rounded clip
-  yet. Emitted on the GUI thread from `updatePolish()`, at most once per frame,
+  yet. Emitted on the GUI thread from `updatePolish()`, normally once per frame,
   or from the event loop when the item has no window or the window is hidden or
-  not exposed. A host that calls `renderToCanvas()` before it returns is in the
+  not exposed. A parent that changes the size or clip again from its own
+  `updatePolish()` causes one more for the same frame. A host that calls `renderToCanvas()` before it returns is in the
   next frame; one that only answers `redrawRequested(id)` later can show a
   blank or wrongly clipped frame first. A size or clip set after the frame's
   polish is drawn for the frame after.
@@ -149,8 +150,8 @@ stays inside it with antialiased edges: the surface is cleared first, since a
 callback gets the surface as the last draw left it.
 
 `RNSkQtManager` answers `newShapeNeedsDraw()`: a new size and a new clip are
-drawn once, with their last values, just before the frame that shows them and
-ahead of `setMaxRedrawRate()`. So a clip following a moving item is in the same
+normally drawn once, with their last values, just before the frame that shows
+them and ahead of `setMaxRedrawRate()`. So a clip following a moving item is in the same
 frame as the move, however many steps the move took. Without a window, or in one
 that is hidden or not exposed, a canvas has no frame to wait for and draws from
 the event loop instead.

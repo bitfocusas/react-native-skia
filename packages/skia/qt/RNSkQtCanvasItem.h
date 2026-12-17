@@ -70,10 +70,12 @@ signals:
   // Nothing has drawn this surface size or rounded clip yet. Draw now, not
   // later. Emitted on the GUI thread, from one of two places:
   // - When Qt polishes the item, just before the next frame, which then shows
-  //   the draw. So once per frame however often the size and clip changed, also
-  //   for a hidden item. A size or clip set after that, for example from
-  //   QQuickWindow::afterAnimating with the threaded render loop, is drawn for
-  //   the frame after.
+  //   the draw. So normally once per frame however often the size and clip
+  //   changed, also for a hidden item. The exception is a parent that changes
+  //   them again while Qt still polishes, from its own updatePolish(): that is
+  //   one more draw for the same frame. A size or clip set after that, for
+  //   example from QQuickWindow::afterAnimating with the threaded render loop,
+  //   is drawn for the frame after.
   // - From the event loop when no frame will come soon: the item has no window,
   //   or the window is hidden or not exposed.
   void newShapeNeedsDraw();
