@@ -197,7 +197,9 @@ QSGNode *RNSkQtCanvasItem::updatePaintNode(QSGNode *oldNode,
       delete node;
       return nullptr;
     }
-    textureDirty = textureDirty_;
+    // A new node has no texture: Qt drops the old one when the item leaves its
+    // window, while the surface stays.
+    textureDirty = textureDirty_ || node == nullptr;
     if (textureDirty) {
       snapshot = makeSnapshotLocked();
       textureDirty_ = false;

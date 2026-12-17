@@ -87,6 +87,29 @@ private slots:
     QCOMPARE(resizes, 0);
   }
 
+  // Out of the window Qt drops the node with its texture, but the surface
+  // stays and nothing draws it again.
+  void reattachedUnchangedStillShows() {
+    QQuickWindow window;
+    window.setColor(Qt::black);
+    window.resize(40, 40);
+    QQuickItem parent(window.contentItem());
+    RNSkia::RNSkQtCanvasItem item;
+    item.setParentItem(&parent);
+    item.setWidth(40);
+    item.setHeight(40);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(item.renderToCanvas(
+        [](SkCanvas *canvas) { canvas->clear(SK_ColorRED); }));
+    QCOMPARE(window.grabWindow().pixelColor(20, 20), QColor(Qt::red));
+    parent.setParentItem(nullptr);
+    QCOMPARE(window.grabWindow().pixelColor(20, 20), QColor(Qt::black));
+    parent.setParentItem(window.contentItem());
+    QCOMPARE(window.grabWindow().pixelColor(20, 20), QColor(Qt::red));
+    QCOMPARE(item.rasterCount(), quint64{1});
+  }
+
   void roundedClipClearsOutside() {
     RNSkia::RNSkQtCanvasItem item;
     item.setWidth(40);
