@@ -128,25 +128,13 @@ private slots:
   // values, and waits neither for the event loop nor for the redraw rate.
   // grabWindow() renders a frame without running the event loop.
   void newShapesDrawOnceBeforeTheNextFrame() {
-    auto runtime = facebook::hermes::makeHermesRuntime();
-    auto callInvoker =
-        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
-    QQuickWindow window;
-    window.setColor(Qt::black);
-    window.resize(60, 60);
+    Canvas canvas(44);
+    auto &[id, runtime, manager, window, item] = canvas;
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
-    RNSkQtCanvasItem item;
-    item.setParentItem(window.contentItem());
-    item.setWidth(40);
-    item.setHeight(40);
-    item.setNativeId(44);
-    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
-    manager.attachPictureView(44, &item);
-    setRedPicture(44);
+    setPicture(44, SK_ColorRED);
     QTRY_COMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
-    window.grabWindow();
-    QCoreApplication::processEvents();
+    settle(window);
 
     manager.setMaxRedrawRate(0.1);
     const auto clip = SkRRect::MakeRectXY(SkRect::MakeWH(50, 30), 12, 12);
@@ -185,7 +173,6 @@ private slots:
     item.setRoundedClip(clip);
     window.grabWindow();
     QCOMPARE(item.rasterCount(), before + 2);
-    item.releaseNativeId();
   }
 
   // Without a window there is no frame to wait for: the event loop draws.
@@ -199,7 +186,7 @@ private slots:
     item.setNativeId(45);
     RNSkQtManager manager(*runtime, callInvoker, 1.0f);
     manager.attachPictureView(45, &item);
-    setRedPicture(45);
+    setPicture(45, SK_ColorRED);
     QTRY_COMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
     QCoreApplication::processEvents();
 
@@ -227,43 +214,140 @@ private slots:
     item.releaseNativeId();
   }
 
-  // Nor does a window that is not shown: its first frame brings the draw.
-  void newShapesWaitForAHiddenWindowsFirstFrame() {
-    auto runtime = facebook::hermes::makeHermesRuntime();
-    auto callInvoker =
-        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
-    QQuickWindow window;
-    window.setColor(Qt::black);
-    window.resize(60, 60);
-    RNSkQtCanvasItem item;
-    item.setParentItem(window.contentItem());
-    item.setWidth(40);
-    item.setHeight(40);
-    item.setNativeId(46);
-    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
-    manager.attachPictureView(46, &item);
-    setRedPicture(46);
-    QTRY_COMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
+  // A frame without a picture, before JS has submitted one, must not start the
+  // period that the first picture then waits for.
+  void firstPictureDoesNotWaitForTheRedrawRate() {
+    Canvas canvas(46);
+    canvas.manager.setMaxRedrawRate(0.1);
+    canvas.window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas.window));
+    canvas.window.grabWindow();
+    canvas.view()->requestRedraw();
     QCoreApplication::processEvents();
+    QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0).alpha(), 0);
 
-    const auto before = item.rasterCount();
-    for (const int width : {45, 50}) {
-      item.setWidth(width);
-      QCoreApplication::processEvents();
+    setPicture(46, SK_ColorRED);
+    QCoreApplication::processEvents();
+    QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0), QColor(Qt::red));
+    // The next one does wait.
+    setPicture(46, SK_ColorBLUE);
+    QCoreApplication::processEvents();
+    QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0), QColor(Qt::red));
+
+    // Taking the picture away clears the canvas.
+    canvas.manager.setMaxRedrawRate(0);
+    canvas.renderer()->setPicture(nullptr);
+    QCoreApplication::processEvents();
+    QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0).alpha(), 0);
+  }
+
+  // Where no frame comes soon, the event loop draws. The first frame then adds
+  // no raster.
+  void newShapesAreDrawnWithoutAFrame_data() {
+    QTest::addColumn<QString>("sequence");
+    for (const char *name :
+         {"window not shown", "detached before the frame",
+          "detached after the event loop ran",
+          "detached and back before the event loop", "hidden before the frame",
+          "hidden after the event loop ran", "shown before the event loop"})
+      QTest::newRow(name) << QString::fromLatin1(name);
+  }
+  void newShapesAreDrawnWithoutAFrame() {
+    QFETCH(QString, sequence);
+    const bool startsHidden = sequence == "window not shown" ||
+                              sequence == "shown before the event loop";
+    Canvas canvas(47);
+    auto &item = canvas.item;
+    auto &window = canvas.window;
+    if (!startsHidden) {
+      window.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&window));
     }
+    setPicture(47, SK_ColorRED);
+    QTRY_COMPARE(item.makeSnapshot().pixelColor(0, 0).alpha(), 255);
+    settle(window);
+    canvas.manager.setMaxRedrawRate(0.1);
+    const auto before = item.rasterCount();
+
+    item.setWidth(50);
     QCOMPARE(item.rasterCount(), before);
+    if (sequence == "detached before the frame") {
+      item.setParentItem(nullptr);
+    } else if (sequence == "detached and back before the event loop") {
+      item.setParentItem(nullptr);
+      item.setParentItem(window.contentItem());
+      QCOMPARE(window.grabWindow().pixelColor(45, 20), QColor(Qt::red));
+    } else if (sequence == "hidden before the frame") {
+      window.hide();
+    } else if (sequence.endsWith("after the event loop ran")) {
+      // Posted events only: no timer, so no frame.
+      QCoreApplication::sendPostedEvents();
+      QCOMPARE(item.rasterCount(), before);
+      if (sequence.startsWith("hidden"))
+        window.hide();
+      else
+        item.setParentItem(nullptr);
+    } else if (sequence == "shown before the event loop") {
+      window.show();
+      QVERIFY(QTest::qWaitForWindowExposed(&window));
+    }
+    if (sequence != "detached and back before the event loop")
+      QCoreApplication::processEvents();
+    QCOMPARE(item.makeSnapshot().pixelColor(45, 20), QColor(Qt::red));
+    QCOMPARE(item.rasterCount(), before + 1);
+
+    item.setParentItem(window.contentItem());
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     QCOMPARE(window.grabWindow().pixelColor(45, 20), QColor(Qt::red));
+    QCoreApplication::processEvents();
     QCOMPARE(item.rasterCount(), before + 1);
-    manager.releasePictureView(46);
-    item.releaseNativeId();
   }
 
 private:
-  static void setRedPicture(size_t nativeId) {
+  // A 40x40 canvas at the corner of a window that is not shown yet.
+  struct Canvas {
+    explicit Canvas(int nativeId) : id(nativeId) {
+      window.setColor(Qt::black);
+      window.resize(60, 60);
+      item.setParentItem(window.contentItem());
+      item.setWidth(40);
+      item.setHeight(40);
+      item.setNativeId(id);
+      manager.attachPictureView(id, &item);
+    }
+    ~Canvas() {
+      manager.releasePictureView(id);
+      item.releaseNativeId();
+    }
+    std::shared_ptr<RNSkView> view() const {
+      return ViewRegistry::getInstance().getView(id);
+    }
+    std::shared_ptr<RNSkPictureRenderer> renderer() const {
+      return std::static_pointer_cast<RNSkPictureRenderer>(
+          view()->getRenderer());
+    }
+
+    int id;
+    std::unique_ptr<facebook::jsi::Runtime> runtime =
+        facebook::hermes::makeHermesRuntime();
+    RNSkQtManager manager{
+        *runtime, std::make_shared<facebook::react::TestCallInvoker>(*runtime),
+        1.0f};
+    QQuickWindow window;
+    RNSkQtCanvasItem item;
+  };
+
+  // Lets every draw that is still queued happen.
+  static void settle(QQuickWindow &window) {
+    if (window.isExposed())
+      window.grabWindow();
+    QCoreApplication::processEvents();
+  }
+
+  static void setPicture(size_t nativeId, SkColor color) {
     SkPictureRecorder recorder;
-    recorder.beginRecording(60, 60)->drawColor(SK_ColorRED);
+    recorder.beginRecording(60, 60)->drawColor(color);
     std::static_pointer_cast<RNSkPictureRenderer>(
         ViewRegistry::getInstance().getView(nativeId)->getRenderer())
         ->setPicture(recorder.finishRecordingAsPicture());

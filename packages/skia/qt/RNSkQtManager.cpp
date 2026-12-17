@@ -85,11 +85,22 @@ public:
     if (deferred_ != nullptr) {
       deferred_->stop();
     }
-    lastRasterMs_ = nowMs();
+    // Before its first picture a canvas draws nothing. That does not count, or
+    // the picture would wait for a period.
+    if (hasPicture()) {
+      lastRasterMs_ = nowMs();
+    }
     return item_->renderToCanvas(draw);
   }
 
 private:
+  bool hasPicture() const {
+    const auto view = view_.lock();
+    return view != nullptr &&
+           std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
+                   ->getPicture() != nullptr;
+  }
+
   void defer(double waitMs) {
     if (deferred_ == nullptr) {
       deferred_ = new QTimer(item_);
@@ -125,8 +136,6 @@ public:
     std::shared_ptr<RNSkPictureView> view;
     QMetaObject::Connection releasedConnection;
     QMetaObject::Connection destroyedConnection;
-    QMetaObject::Connection resizedConnection;
-    QMetaObject::Connection clippedConnection;
     QMetaObject::Connection newShapeConnection;
   };
 
@@ -145,8 +154,6 @@ public:
     for (const auto &[nativeId, attached] : views) {
       QObject::disconnect(attached.releasedConnection);
       QObject::disconnect(attached.destroyedConnection);
-      QObject::disconnect(attached.resizedConnection);
-      QObject::disconnect(attached.clippedConnection);
       QObject::disconnect(attached.newShapeConnection);
       manager->unregisterSkiaView(nativeId);
     }
@@ -160,8 +167,6 @@ public:
     }
     QObject::disconnect(found->second.releasedConnection);
     QObject::disconnect(found->second.destroyedConnection);
-    QObject::disconnect(found->second.resizedConnection);
-    QObject::disconnect(found->second.clippedConnection);
     QObject::disconnect(found->second.newShapeConnection);
     auto picture = std::static_pointer_cast<RNSkPictureRenderer>(
                        found->second.view->getRenderer())
@@ -232,23 +237,12 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
       [this, nativeId](QObject *) { releasePictureView(nativeId); });
   const auto weakView = std::weak_ptr<RNSkPictureView>(attached.view);
   // Not queued: a new size, or a clip that follows a moving item, belongs in
-  // the frame that shows it.
+  // the frame that shows it. The item also asks when no frame comes.
   attached.newShapeConnection = QObject::connect(
       item, &RNSkQtCanvasItem::newShapeNeedsDraw, item, [weakView] {
         if (const auto view = weakView.lock())
           view->redraw();
       });
-  // Without a window no frame comes, so the event loop draws.
-  const auto drawWithoutWindow = [item, weakView] {
-    if (item->window() != nullptr)
-      return;
-    if (const auto view = weakView.lock())
-      view->requestRedraw();
-  };
-  attached.resizedConnection = QObject::connect(
-      item, &RNSkQtCanvasItem::surfaceSizeChanged, item, drawWithoutWindow);
-  attached.clippedConnection = QObject::connect(
-      item, &RNSkQtCanvasItem::roundedClipChanged, item, drawWithoutWindow);
   impl_->views.emplace(nativeId, std::move(attached));
 }
 

@@ -18,8 +18,13 @@ namespace RNSkia {
 RNSkQtCanvasItem::RNSkQtCanvasItem() {
   setFlag(ItemHasContents, true);
   connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *) {
-    if (ensureRasterSurface())
-      requestShapeDraw();
+    stopWatchingWindow();
+    const bool resized = ensureRasterSurface();
+    // Also for a shape that the last window did not get to draw.
+    if (hasNewShape())
+      scheduleShapeDraw();
+    if (resized)
+      requestRedraw();
     else
       update();
   });
@@ -67,8 +72,52 @@ void RNSkQtCanvasItem::requestRedraw() {
 }
 
 void RNSkQtCanvasItem::requestShapeDraw() {
-  polish();
+  scheduleShapeDraw();
   requestRedraw();
+}
+
+void RNSkQtCanvasItem::scheduleShapeDraw() {
+  polish();
+  drawShapeUnlessFrameComes();
+}
+
+void RNSkQtCanvasItem::drawShapeUnlessFrameComes() {
+  if (shapeCheckQueued_)
+    return;
+  shapeCheckQueued_ = true;
+  QMetaObject::invokeMethod(
+      this,
+      [this] {
+        shapeCheckQueued_ = false;
+        if (!hasNewShape())
+          return;
+        auto *current = window();
+        if (current == nullptr || !current->isVisible() ||
+            !current->isExposed()) {
+          emit newShapeNeedsDraw();
+          return;
+        }
+        // A frame comes and polishes the item, unless the window goes first.
+        stopWatchingWindow();
+        watchedWindow_ = current;
+        current->installEventFilter(this);
+      },
+      Qt::QueuedConnection);
+}
+
+void RNSkQtCanvasItem::stopWatchingWindow() {
+  if (watchedWindow_ != nullptr)
+    watchedWindow_->removeEventFilter(this);
+  watchedWindow_ = nullptr;
+}
+
+bool RNSkQtCanvasItem::eventFilter(QObject *watched, QEvent *event) {
+  // Qt sends Expose for a lost exposure too. The window's state is settled
+  // only after the event.
+  if (watched == watchedWindow_ &&
+      (event->type() == QEvent::Hide || event->type() == QEvent::Expose))
+    drawShapeUnlessFrameComes();
+  return QQuickItem::eventFilter(watched, event);
 }
 
 bool RNSkQtCanvasItem::hasNewShape() const {
@@ -118,6 +167,7 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
     textureDirty_ = true;
     ++rasterCount_;
   }
+  stopWatchingWindow();
   update();
   return true;
 }

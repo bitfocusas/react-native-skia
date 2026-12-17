@@ -5,7 +5,9 @@
 #include <optional>
 
 #include <QImage>
+#include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
 
 #include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
@@ -61,24 +63,31 @@ signals:
   void surfaceSizeChanged(int pixelWidth, int pixelHeight);
   void redrawRequested(int nativeId);
   void roundedClipChanged();
-  // The next frame is about to show this item with a surface size or rounded
-  // clip that nothing has drawn yet. Draw now, not later, and it is in that
-  // frame. Emitted on the GUI thread when Qt polishes the item, so once per
-  // frame however often the size and clip changed, also for a hidden item. An
-  // item without a window, or in a window that is not shown, has no next
-  // frame: the signal comes with its first one.
+  // Nothing has drawn this surface size or rounded clip yet. Draw now, not
+  // later. Emitted on the GUI thread, from one of two places:
+  // - When Qt polishes the item, just before the next frame, which then shows
+  //   the draw. So once per frame however often the size and clip changed, also
+  //   for a hidden item. A size or clip set after that, for example from
+  //   QQuickWindow::afterAnimating with the threaded render loop, is drawn for
+  //   the frame after.
+  // - From the event loop when no frame will come soon: the item has no window,
+  //   or the window is hidden or not exposed.
   void newShapeNeedsDraw();
 
 protected:
   void geometryChange(const QRectF &newGeometry,
                       const QRectF &oldGeometry) override;
   void updatePolish() override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
   QSGNode *updatePaintNode(QSGNode *oldNode,
                            UpdatePaintNodeData *data) override;
 
 private:
   bool ensureRasterSurface();
   void requestShapeDraw();
+  void scheduleShapeDraw();
+  void drawShapeUnlessFrameComes();
+  void stopWatchingWindow();
   void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
   qreal devicePixelRatio() const;
@@ -94,6 +103,9 @@ private:
   bool surfaceDrawn_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
+  // While a frame has to draw a new shape: its window, in case it hides first.
+  QPointer<QQuickWindow> watchedWindow_;
+  bool shapeCheckQueued_ = false;
 };
 
 } // namespace RNSkia

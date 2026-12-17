@@ -113,11 +113,13 @@ Host must connect lifecycle signals before assigning ID:
   `renderToCanvas()` then Qt schedules scene-graph update.
 - `roundedClipChanged()`: `setRoundedClip()` got a new value. Emitted before
   the `redrawRequested(id)` it causes.
-- `newShapeNeedsDraw()`: the next frame is about to show a surface size or
-  rounded clip that nothing has drawn. Emitted on the GUI thread from
-  `updatePolish()`, at most once per frame. A host that calls
-  `renderToCanvas()` before it returns is in that frame; one that only answers
-  `redrawRequested(id)` later can show a blank or wrongly clipped frame first.
+- `newShapeNeedsDraw()`: nothing has drawn this surface size or rounded clip
+  yet. Emitted on the GUI thread from `updatePolish()`, at most once per frame,
+  or from the event loop when the item has no window or the window is hidden or
+  not exposed. A host that calls `renderToCanvas()` before it returns is in the
+  next frame; one that only answers `redrawRequested(id)` later can show a
+  blank or wrongly clipped frame first. A size or clip set after the frame's
+  polish is drawn for the frame after.
 
 `releaseNativeId()` is explicit unmount path. `RNSkQtCanvasItem` also releases
 remaining ID during destruction. `renderToCanvas()` remains native C++ API;
@@ -149,9 +151,9 @@ callback gets the surface as the last draw left it.
 `RNSkQtManager` answers `newShapeNeedsDraw()`: a new size and a new clip are
 drawn once, with their last values, just before the frame that shows them and
 ahead of `setMaxRedrawRate()`. So a clip following a moving item is in the same
-frame as the move, however many steps the move took. A canvas without a window
-has no frame to wait for and draws from the event loop instead. One in a window
-that is not shown draws its new shape with the first frame.
+frame as the move, however many steps the move took. Without a window, or in one
+that is hidden or not exposed, a canvas has no frame to wait for and draws from
+the event loop instead.
 
 ## React Native Qt host bridge (explicit opt-in)
 
