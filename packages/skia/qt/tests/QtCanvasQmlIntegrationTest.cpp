@@ -83,6 +83,7 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(
         hasColor(view.grabWindow(), QColor::fromRgba(SK_ColorMAGENTA)), 5000);
 
+    redrawRequested.clear(); // the new sizes requested redraws too
     item->requestRedraw();
     QCOMPARE(redrawRequested.count(), 1);
     QCOMPARE(redrawRequested.at(0).at(0).toInt(), 1002);
