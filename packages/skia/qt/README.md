@@ -117,10 +117,11 @@ Host must connect lifecycle signals before assigning ID:
   yet. Emitted on the GUI thread from `updatePolish()`, normally once per frame,
   or from the event loop when the item has no window or the window is hidden or
   not exposed. A parent that changes the size or clip again from its own
-  `updatePolish()` causes one more for the same frame. A host that calls `renderToCanvas()` before it returns is in the
-  next frame; one that only answers `redrawRequested(id)` later can show a
-  blank or wrongly clipped frame first. A size or clip set after the frame's
-  polish is drawn for the frame after.
+  `updatePolish()` causes one more for the same frame. A host that calls
+  `renderToCanvas()` before it returns is in the next frame; one that only
+  answers `redrawRequested(id)` later can show a blank or wrongly clipped frame
+  first. A size or clip set after the frame's polish is drawn for the frame
+  after.
 
 `releaseNativeId()` is explicit unmount path. `RNSkQtCanvasItem` also releases
 remaining ID during destruction. `renderToCanvas()` remains native C++ API;
@@ -144,18 +145,18 @@ preferred option, which stays an ordinary clipped node), or, if it uses a
 `render()`; a render node that ignores them draws outside clipped ancestors.
 
 An ancestor that clips to a rounded shape with the stencil leaves a hard edge.
-`setRoundedClip()` takes that shape, in item coordinates, as an `SkRRect` or, when
-no `SkRRect` describes it, as an `SkPath`. Every draw then
-stays inside it with antialiased edges: the surface is cleared first, since a
-`clear` inside the callback respects the clip. Without a rounded clip the
-callback gets the surface as the last draw left it.
+`setRoundedClip()` takes that shape, in item coordinates, as an `SkRRect` or,
+when no `SkRRect` describes it, as an `SkPath`. Every draw then stays inside it
+with antialiased edges: the surface is cleared first, since a `clear` inside the
+callback respects the clip. Without a rounded clip the callback gets the surface
+as the last draw left it.
 
 `RNSkQtManager` answers `newShapeNeedsDraw()`: a new size and a new clip are
 normally drawn once, with their last values, just before the frame that shows
-them and ahead of `setMaxRedrawRate()`. So a clip following a moving item is in the same
-frame as the move, however many steps the move took. Without a window, or in one
-that is hidden or not exposed, a canvas has no frame to wait for and draws from
-the event loop instead.
+them and ahead of `setMaxRedrawRate()`. So a clip following a moving item is in
+the same frame as the move, however many steps the move took. Without a window,
+or in one that is hidden or not exposed, a canvas has no frame to wait for and
+draws from the event loop instead.
 
 ## React Native Qt host bridge (explicit opt-in)
 
