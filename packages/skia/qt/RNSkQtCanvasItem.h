@@ -41,9 +41,11 @@ public:
   // transparent pixels outside. For a host that clips this item to a rounded
   // shape with a hard edge, as a stencil does. A new value emits
   // roundedClipChanged() and requests a redraw. The old shape stays until the
-  // host has drawn; RNSkQtManager draws at once. GUI thread.
+  // host has drawn; see newShapeNeedsDraw(). GUI thread.
   void setRoundedClip(std::optional<SkRRect> clip);
   std::optional<SkRRect> roundedClip() const;
+  // The surface size or the rounded clip is not the one last drawn. GUI thread.
+  bool hasNewShape() const;
   QImage makeSnapshot() const;
   // How many times renderToCanvas() drew, for tests and diagnostics.
   quint64 rasterCount() const;
@@ -59,15 +61,24 @@ signals:
   void surfaceSizeChanged(int pixelWidth, int pixelHeight);
   void redrawRequested(int nativeId);
   void roundedClipChanged();
+  // The next frame is about to show this item with a surface size or rounded
+  // clip that nothing has drawn yet. Draw now, not later, and it is in that
+  // frame. Emitted on the GUI thread when Qt polishes the item, so once per
+  // frame however often the size and clip changed, also for a hidden item. An
+  // item without a window, or in a window that is not shown, has no next
+  // frame: the signal comes with its first one.
+  void newShapeNeedsDraw();
 
 protected:
   void geometryChange(const QRectF &newGeometry,
                       const QRectF &oldGeometry) override;
+  void updatePolish() override;
   QSGNode *updatePaintNode(QSGNode *oldNode,
                            UpdatePaintNodeData *data) override;
 
 private:
   bool ensureRasterSurface();
+  void requestShapeDraw();
   void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
   qreal devicePixelRatio() const;
@@ -76,9 +87,11 @@ private:
   mutable std::mutex rasterMutex_;
   sk_sp<SkSurface> surface_;
   std::optional<SkRRect> roundedClip_;
+  std::optional<SkRRect> drawnRoundedClip_;
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
+  bool surfaceDrawn_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
 };

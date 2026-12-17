@@ -19,7 +19,7 @@ RNSkQtCanvasItem::RNSkQtCanvasItem() {
   setFlag(ItemHasContents, true);
   connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *) {
     if (ensureRasterSurface())
-      requestRedraw();
+      requestShapeDraw();
     else
       update();
   });
@@ -66,6 +66,17 @@ void RNSkQtCanvasItem::requestRedraw() {
   update();
 }
 
+void RNSkQtCanvasItem::requestShapeDraw() {
+  polish();
+  requestRedraw();
+}
+
+bool RNSkQtCanvasItem::hasNewShape() const {
+  // Only the GUI thread writes these, so it reads them without the lock.
+  return surface_ != nullptr &&
+         (!surfaceDrawn_ || roundedClip_ != drawnRoundedClip_);
+}
+
 bool RNSkQtCanvasItem::ensureRasterSurface() {
   const auto scale = devicePixelRatio();
   const auto width =
@@ -84,6 +95,7 @@ bool RNSkQtCanvasItem::ensureRasterSurface() {
         width > 0 && height > 0
             ? SkSurfaces::Raster(SkImageInfo::MakeN32Premul(width, height))
             : nullptr;
+    surfaceDrawn_ = false;
     textureDirty_ = true;
     changed = true;
   }
@@ -101,6 +113,8 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
       return false;
     }
     drawLocked(draw);
+    surfaceDrawn_ = true;
+    drawnRoundedClip_ = roundedClip_;
     textureDirty_ = true;
     ++rasterCount_;
   }
@@ -117,7 +131,7 @@ void RNSkQtCanvasItem::setRoundedClip(std::optional<SkRRect> clip) {
     roundedClip_ = std::move(clip);
   }
   emit roundedClipChanged();
-  requestRedraw();
+  requestShapeDraw();
 }
 
 std::optional<SkRRect> RNSkQtCanvasItem::roundedClip() const {
@@ -176,9 +190,16 @@ void RNSkQtCanvasItem::geometryChange(const QRectF &newGeometry,
                                       const QRectF &oldGeometry) {
   QQuickItem::geometryChange(newGeometry, oldGeometry);
   if (ensureRasterSurface())
-    requestRedraw();
+    requestShapeDraw();
   else
     update();
+}
+
+void RNSkQtCanvasItem::updatePolish() {
+  QQuickItem::updatePolish();
+  // Anything that drew in the meantime drew the new shape.
+  if (hasNewShape())
+    emit newShapeNeedsDraw();
 }
 
 QSGNode *RNSkQtCanvasItem::updatePaintNode(QSGNode *oldNode,

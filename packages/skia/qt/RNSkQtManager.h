@@ -37,8 +37,9 @@ public:
   // Caps how often each canvas re-rasters, in frames per second; 0 (the
   // default) draws every requested redraw. A redraw that comes sooner than
   // one period after the canvas's last raster is deferred to the end of the
-  // period and then draws the latest picture. Resizes and new rounded clips
-  // draw at once. Any thread; applies to attached and later canvases.
+  // period and then draws the latest picture. A resize or a new rounded clip
+  // does not wait: it draws once, just before the frame that shows it. Any
+  // thread; applies to attached and later canvases.
   void setMaxRedrawRate(double framesPerSecond);
   double maxRedrawRate() const;
 

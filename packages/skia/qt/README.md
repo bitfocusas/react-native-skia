@@ -113,6 +113,11 @@ Host must connect lifecycle signals before assigning ID:
   `renderToCanvas()` then Qt schedules scene-graph update.
 - `roundedClipChanged()`: `setRoundedClip()` got a new value. Emitted before
   the `redrawRequested(id)` it causes.
+- `newShapeNeedsDraw()`: the next frame is about to show a surface size or
+  rounded clip that nothing has drawn. Emitted on the GUI thread from
+  `updatePolish()`, at most once per frame. A host that calls
+  `renderToCanvas()` before it returns is in that frame; one that only answers
+  `redrawRequested(id)` later can show a blank or wrongly clipped frame first.
 
 `releaseNativeId()` is explicit unmount path. `RNSkQtCanvasItem` also releases
 remaining ID during destruction. `renderToCanvas()` remains native C++ API;
@@ -139,9 +144,14 @@ An ancestor that clips to a rounded shape with the stencil leaves a hard edge.
 `setRoundedClip()` takes that shape, in item coordinates, and every draw then
 stays inside it with antialiased edges: the surface is cleared first, since a
 `clear` inside the callback respects the clip. Without a rounded clip the
-callback gets the surface as the last draw left it. `RNSkQtManager` draws a new
-clip at once, ahead of the event loop and of `setMaxRedrawRate()`, so that a
-clip following a moving item is in the same frame as the move.
+callback gets the surface as the last draw left it.
+
+`RNSkQtManager` answers `newShapeNeedsDraw()`: a new size and a new clip are
+drawn once, with their last values, just before the frame that shows them and
+ahead of `setMaxRedrawRate()`. So a clip following a moving item is in the same
+frame as the move, however many steps the move took. A canvas without a window
+has no frame to wait for and draws from the event loop instead. One in a window
+that is not shown draws its new shape with the first frame.
 
 ## React Native Qt host bridge (explicit opt-in)
 

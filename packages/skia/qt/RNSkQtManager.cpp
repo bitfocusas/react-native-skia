@@ -4,7 +4,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
@@ -73,12 +72,7 @@ public:
       return false;
     }
     const auto rate = maxRedrawRate_->load();
-    const auto width = item_->pixelWidth();
-    const auto height = item_->pixelHeight();
-    const auto clip = item_->roundedClip();
-    const auto reshaped =
-        width != drawnWidth_ || height != drawnHeight_ || clip != drawnClip_;
-    if (rate > 0 && !reshaped && lastRasterMs_ > 0) {
+    if (rate > 0 && !item_->hasNewShape() && lastRasterMs_ > 0) {
       const auto periodMs = 1000.0 / rate;
       // A little slack for timer jitter, so a steady stream at the cap is
       // not pushed to every other period.
@@ -92,9 +86,6 @@ public:
       deferred_->stop();
     }
     lastRasterMs_ = nowMs();
-    drawnWidth_ = width;
-    drawnHeight_ = height;
-    drawnClip_ = clip;
     return item_->renderToCanvas(draw);
   }
 
@@ -123,9 +114,6 @@ private:
   std::weak_ptr<RNSkView> view_;
   QPointer<QTimer> deferred_;
   double lastRasterMs_ = 0;
-  int drawnWidth_ = -1;
-  int drawnHeight_ = -1;
-  std::optional<SkRRect> drawnClip_;
 };
 
 } // namespace
@@ -139,6 +127,7 @@ public:
     QMetaObject::Connection destroyedConnection;
     QMetaObject::Connection resizedConnection;
     QMetaObject::Connection clippedConnection;
+    QMetaObject::Connection newShapeConnection;
   };
 
   Impl(facebook::jsi::Runtime &runtime,
@@ -158,6 +147,7 @@ public:
       QObject::disconnect(attached.destroyedConnection);
       QObject::disconnect(attached.resizedConnection);
       QObject::disconnect(attached.clippedConnection);
+      QObject::disconnect(attached.newShapeConnection);
       manager->unregisterSkiaView(nativeId);
     }
   }
@@ -172,6 +162,7 @@ public:
     QObject::disconnect(found->second.destroyedConnection);
     QObject::disconnect(found->second.resizedConnection);
     QObject::disconnect(found->second.clippedConnection);
+    QObject::disconnect(found->second.newShapeConnection);
     auto picture = std::static_pointer_cast<RNSkPictureRenderer>(
                        found->second.view->getRenderer())
                        ->getPicture();
@@ -240,19 +231,24 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
       item, &QObject::destroyed, item,
       [this, nativeId](QObject *) { releasePictureView(nativeId); });
   const auto weakView = std::weak_ptr<RNSkPictureView>(attached.view);
-  attached.resizedConnection = QObject::connect(
-      item, &RNSkQtCanvasItem::surfaceSizeChanged, item,
-      [weakView](int, int) {
-        if (const auto view = weakView.lock())
-          view->requestRedraw();
-      });
-  // Not queued: a clip that follows a moving item belongs in the frame that
-  // shows the move.
-  attached.clippedConnection = QObject::connect(
-      item, &RNSkQtCanvasItem::roundedClipChanged, item, [weakView] {
+  // Not queued: a new size, or a clip that follows a moving item, belongs in
+  // the frame that shows it.
+  attached.newShapeConnection = QObject::connect(
+      item, &RNSkQtCanvasItem::newShapeNeedsDraw, item, [weakView] {
         if (const auto view = weakView.lock())
           view->redraw();
       });
+  // Without a window no frame comes, so the event loop draws.
+  const auto drawWithoutWindow = [item, weakView] {
+    if (item->window() != nullptr)
+      return;
+    if (const auto view = weakView.lock())
+      view->requestRedraw();
+  };
+  attached.resizedConnection = QObject::connect(
+      item, &RNSkQtCanvasItem::surfaceSizeChanged, item, drawWithoutWindow);
+  attached.clippedConnection = QObject::connect(
+      item, &RNSkQtCanvasItem::roundedClipChanged, item, drawWithoutWindow);
   impl_->views.emplace(nativeId, std::move(attached));
 }
 
