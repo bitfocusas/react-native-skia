@@ -38,7 +38,11 @@ public:
   void setNativeId(int nativeId);
   int pixelWidth() const;
   int pixelHeight() const;
-  bool renderToCanvas(const DrawCallback &draw);
+  // `blank` says that `draw` leaves the surface transparent; see isBlank().
+  bool renderToCanvas(const DrawCallback &draw, bool blank = false);
+  // The last draw was a blank one, and the size and the clip are still the same.
+  // Another blank draw would change nothing. GUI thread.
+  bool isBlank() const;
   // Keeps every draw inside `clip`, in item coordinates, with smooth edges and
   // transparent pixels outside. For a host that clips this item to a rounded
   // shape with a hard edge, as a stencil does. A new value emits
@@ -83,6 +87,7 @@ protected:
                            UpdatePaintNodeData *data) override;
 
 private:
+  QSize wantedSurfaceSize() const;
   bool ensureRasterSurface();
   void requestShapeDraw();
   void scheduleShapeDraw();
@@ -101,6 +106,7 @@ private:
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
   bool surfaceDrawn_ = false;
+  bool drawnBlank_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
   // While a frame has to draw a new shape: its window, in case it hides first.

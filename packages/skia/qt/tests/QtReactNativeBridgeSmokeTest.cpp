@@ -243,6 +243,75 @@ private slots:
     QCOMPARE(canvas.item.makeSnapshot().pixelColor(0, 0).alpha(), 0);
   }
 
+  // Without a picture there is only the clear, and once is enough, with or
+  // without a redraw rate: more of them would show nothing new.
+  void redrawsWithoutAPictureClearOnce_data() {
+    QTest::addColumn<double>("rate");
+    QTest::newRow("capped") << 0.1;
+    QTest::newRow("not capped") << 0.0;
+  }
+  void redrawsWithoutAPictureClearOnce() {
+    QFETCH(double, rate);
+    Canvas canvas(49);
+    auto &item = canvas.item;
+    auto &manager = canvas.manager;
+    manager.setMaxRedrawRate(rate);
+    canvas.window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&canvas.window));
+    canvas.view()->requestRedraw();
+    settle(canvas.window);
+    auto expected = item.rasterCount();
+    QCOMPARE(expected, quint64{1});
+    const auto redrawManyTimes = [&canvas] {
+      for (int turn = 0; turn < 5; ++turn) {
+        canvas.view()->requestRedraw();
+        settle(canvas.window);
+      }
+      canvas.renderer()->setPicture(nullptr);
+      settle(canvas.window);
+    };
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), expected);
+
+    // A new size and a new clip are drawn once each.
+    item.setWidth(50);
+    settle(canvas.window);
+    QCOMPARE(item.rasterCount(), ++expected);
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), expected);
+    item.setRoundedClip(SkRRect::MakeRectXY(SkRect::MakeWH(50, 40), 12, 12));
+    settle(canvas.window);
+    QCOMPARE(item.rasterCount(), ++expected);
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), expected);
+
+    // So is the clear after the host's own draw, and after a picture.
+    QVERIFY(item.renderToCanvas(
+        [](SkCanvas *surface) { surface->clear(SK_ColorBLUE); }));
+    ++expected;
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), ++expected);
+    QCOMPARE(item.makeSnapshot().pixelColor(25, 20).alpha(), 0);
+    setPicture(49, SK_ColorRED);
+    settle(canvas.window);
+    QCOMPARE(item.rasterCount(), ++expected);
+    QCOMPARE(item.makeSnapshot().pixelColor(25, 20), QColor(Qt::red));
+    manager.setMaxRedrawRate(0); // the clear waits for the rate
+    canvas.renderer()->setPicture(nullptr);
+    settle(canvas.window);
+    QCOMPARE(item.rasterCount(), ++expected);
+    QCOMPARE(item.makeSnapshot().pixelColor(25, 20).alpha(), 0);
+    manager.setMaxRedrawRate(rate);
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), expected);
+
+    // The item keeps its cleared surface when it is attached again.
+    manager.detachPictureView(49);
+    manager.attachPictureView(49, &item);
+    redrawManyTimes();
+    QCOMPARE(item.rasterCount(), expected);
+  }
+
   // JS can change the picture after a raster has read it. What that raster
   // draws decides whether the redraw rate counts it.
   void redrawRateCountsThePictureThatWasDrawn_data() {

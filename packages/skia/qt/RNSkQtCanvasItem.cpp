@@ -126,12 +126,21 @@ bool RNSkQtCanvasItem::hasNewShape() const {
          (!surfaceDrawn_ || roundedClip_ != drawnRoundedClip_);
 }
 
-bool RNSkQtCanvasItem::ensureRasterSurface() {
+bool RNSkQtCanvasItem::isBlank() const {
+  // The surface follows a new device pixel ratio only at the next draw.
+  return drawnBlank_ && surface_ != nullptr && !hasNewShape() &&
+         wantedSurfaceSize() == QSize(pixelWidth_, pixelHeight_);
+}
+
+QSize RNSkQtCanvasItem::wantedSurfaceSize() const {
   const auto scale = devicePixelRatio();
-  const auto width =
-      std::max(0, static_cast<int>(std::ceil(this->width() * scale)));
-  const auto height =
-      std::max(0, static_cast<int>(std::ceil(this->height() * scale)));
+  return {std::max(0, static_cast<int>(std::ceil(width() * scale))),
+          std::max(0, static_cast<int>(std::ceil(height() * scale)))};
+}
+
+bool RNSkQtCanvasItem::ensureRasterSurface() {
+  const auto size = wantedSurfaceSize();
+  const int width = size.width(), height = size.height();
   bool changed = false;
   {
     std::lock_guard<std::mutex> lock(rasterMutex_);
@@ -154,7 +163,7 @@ bool RNSkQtCanvasItem::ensureRasterSurface() {
   return changed;
 }
 
-bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
+bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw, bool blank) {
   ensureRasterSurface();
   {
     std::lock_guard<std::mutex> lock(rasterMutex_);
@@ -163,6 +172,7 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw) {
     }
     drawLocked(draw);
     surfaceDrawn_ = true;
+    drawnBlank_ = blank;
     drawnRoundedClip_ = roundedClip_;
     textureDirty_ = true;
     ++rasterCount_;

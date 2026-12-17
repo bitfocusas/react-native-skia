@@ -39,7 +39,9 @@ public:
   // one period after the canvas's last raster is deferred to the end of the
   // period and then draws the latest picture. A resize or a new rounded clip
   // does not wait: it draws once, just before the frame that shows it. Nor does
-  // a canvas's first picture. Any thread; applies to attached and later
+  // a canvas's first picture, since clearing a canvas starts no period. At any
+  // rate, a canvas without a picture is cleared once and then left alone until
+  // its size or clip changes. Any thread; applies to attached and later
   // canvases.
   void setMaxRedrawRate(double framesPerSecond);
   double maxRedrawRate() const;

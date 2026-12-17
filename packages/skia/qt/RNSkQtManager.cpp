@@ -71,6 +71,14 @@ public:
     if (item_ == nullptr) {
       return false;
     }
+    // Without a picture a draw only clears. Ask the draw itself: JS can have
+    // changed the renderer's picture since.
+    const auto *pictureDraw = draw.target<RNSkPictureDraw>();
+    const bool blank =
+        pictureDraw != nullptr && pictureDraw->picture == nullptr;
+    if (blank && item_->isBlank()) {
+      return true;
+    }
     const auto rate = maxRedrawRate_->load();
     if (rate > 0 && !item_->hasNewShape() && lastRasterMs_ > 0) {
       const auto periodMs = 1000.0 / rate;
@@ -85,14 +93,12 @@ public:
     if (deferred_ != nullptr) {
       deferred_->stop();
     }
-    // Before its first picture a canvas draws nothing. That does not count, or
-    // the picture would wait for a period. Ask the draw itself: JS can have
-    // changed the renderer's picture since.
-    const auto *pictureDraw = draw.target<RNSkPictureDraw>();
-    if (pictureDraw == nullptr || pictureDraw->picture != nullptr) {
+    // Clearing does not count, or a canvas's first picture would wait for a
+    // period.
+    if (!blank) {
       lastRasterMs_ = nowMs();
     }
-    return item_->renderToCanvas(draw);
+    return item_->renderToCanvas(draw, blank);
   }
 
 private:
