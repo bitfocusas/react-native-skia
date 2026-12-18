@@ -12,7 +12,9 @@
 
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
+#ifdef RNSK_QT_GPU
 #include "include/core/SkPicture.h"
+#endif
 #include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
 
@@ -114,7 +116,10 @@ private:
   bool updatePath();
   bool hasCanvasLocked() const;
   SkMatrix toPixelsLocked() const;
+#ifdef RNSK_QT_GPU
   QSGNode *updateGpuNode(QSGNode *oldNode);
+  QImage rasterizePictureLocked() const;
+#endif
   bool ensureRasterSurface();
   void requestShapeDraw();
   void scheduleShapeDraw();
@@ -122,7 +127,6 @@ private:
   void stopWatchingWindow();
   void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
-  QImage rasterizePictureLocked() const;
   qreal devicePixelRatio() const;
 
   // GUI draw/resize and scene-graph snapshot can run on different threads.
@@ -137,8 +141,10 @@ private:
   bool drawnBlank_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
+#ifdef RNSK_QT_GPU
   // The GPU path: no surface_; each draw records picture_ instead. GUI thread
-  // writes; the scene graph copies them in sync.
+  // writes; the scene graph copies them in sync. RNSK_QT_GPU is a public
+  // definition of rnskia_qt_canvas, so every user of this header sees it.
   bool gpu_ = false;
   sk_sp<SkPicture> picture_;
   QSize pictureSize_;
@@ -147,6 +153,7 @@ private:
   quint64 pictureVersion_ = 0;
   // While the window cannot tell its graphics API yet.
   QMetaObject::Connection graphicsApiConnection_;
+#endif
   // While a frame has to draw a new shape: its window, in case it hides first.
   QPointer<QQuickWindow> watchedWindow_;
   bool shapeCheckQueued_ = false;

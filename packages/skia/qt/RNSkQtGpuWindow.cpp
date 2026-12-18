@@ -120,16 +120,23 @@ int RNSkQtGpuWindow::liveContexts() { return contextsLive; }
 int RNSkQtGpuWindow::liveTextures() { return texturesLive; }
 void RNSkQtGpuWindow::countTextures(int change) { texturesLive += change; }
 
+int RNSkQtGpuWindow::maxTextureSize() {
+  if (maxTextureSize_ == 0) {
+    GLint limit = 0;
+    QOpenGLContext::currentContext()->functions()->glGetIntegerv(
+        GL_MAX_TEXTURE_SIZE, &limit);
+    maxTextureSize_ = limit > 0 ? limit : 2048; // GLES 2's minimum
+  }
+  return maxTextureSize_;
+}
+
 bool RNSkQtGpuWindow::ensureContext() {
+  // Called with glContext_ current.
   if (context_ != nullptr)
     return true;
   if (contextFailed_)
     return false;
-  auto *current = QOpenGLContext::currentContext();
-  if (current == nullptr) {
-    qCWarning(lcRNSkQtGpu, "beforeRendering without a current GL context");
-    return false;
-  }
+  auto *current = glContext_;
   ProcSource procs{current, isEglContext(current)};
   const auto interface = GrGLMakeAssembledInterface(&procs, glProc);
   if (interface != nullptr)
@@ -142,7 +149,6 @@ bool RNSkQtGpuWindow::ensureContext() {
               procs.egl ? "EGL" : "non-EGL");
     return false;
   }
-  glContext_ = current;
   ++contextsMade;
   ++contextsLive;
   qCDebug(lcRNSkQtGpu, "GrDirectContext on Qt's %s %s context",
@@ -176,6 +182,19 @@ void RNSkQtGpuWindow::beforeRendering() {
                                            return node->dirty();
                                          });
   if (work) {
+    // Skia's context and every GL object here belong to one Qt context. With
+    // any other current, or none, the work waits: no GL call.
+    auto *current = QOpenGLContext::currentContext();
+    if (glContext_ == nullptr)
+      glContext_ = current;
+    if (current == nullptr || current != glContext_) {
+      if (!warnedNotCurrent_) {
+        warnedNotCurrent_ = true;
+        qCWarning(lcRNSkQtGpu, "beforeRendering without the window's GL "
+                               "context current; Skia canvases wait");
+      }
+      return;
+    }
     // Qt's GL commands so far run first; afterwards Qt restores its own state.
     window_->beginExternalCommands();
     if (ensureContext()) {
@@ -185,8 +204,11 @@ void RNSkQtGpuWindow::beforeRendering() {
       for (auto *node : nodes_)
         node->render(context_.get());
       context_->flushAndSubmit();
-    } else if (QOpenGLContext::currentContext() != nullptr) {
+    } else {
       freeDiscarded();
+      // Transparent, not undefined, textures.
+      for (auto *node : nodes_)
+        node->render(nullptr);
     }
     window_->endExternalCommands();
   }
@@ -230,6 +252,8 @@ void RNSkQtGpuWindow::invalidated() {
   }
   glContext_ = nullptr;
   contextFailed_ = false;
+  warnedNotCurrent_ = false;
+  maxTextureSize_ = 0;
 }
 
 } // namespace RNSkia

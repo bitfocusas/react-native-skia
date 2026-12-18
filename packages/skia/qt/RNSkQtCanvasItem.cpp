@@ -13,12 +13,12 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkImageInfo.h"
 #include "include/core/SkMatrix.h"
-#include "include/core/SkPictureRecorder.h"
 #include "include/core/SkSurface.h"
 
 #ifdef RNSK_QT_GPU
 #include "RNSkQtGpuCanvasNode.h"
 #include "RNSkQtGpuWindow.h"
+#include "include/core/SkPictureRecorder.h"
 #endif
 
 namespace RNSkia {
@@ -109,7 +109,11 @@ bool RNSkQtCanvasItem::updatePath() {
 }
 
 bool RNSkQtCanvasItem::hasCanvasLocked() const {
-  return gpu_ ? pixelWidth_ > 0 && pixelHeight_ > 0 : surface_ != nullptr;
+#ifdef RNSK_QT_GPU
+  if (gpu_)
+    return pixelWidth_ > 0 && pixelHeight_ > 0;
+#endif
+  return surface_ != nullptr;
 }
 
 SkMatrix RNSkQtCanvasItem::toPixelsLocked() const {
@@ -228,8 +232,13 @@ bool RNSkQtCanvasItem::ensureRasterSurface() {
     }
     pixelWidth_ = width;
     pixelHeight_ = height;
+#ifdef RNSK_QT_GPU
+    const bool raster = !gpu_;
+#else
+    const bool raster = true;
+#endif
     surface_ =
-        !gpu_ && width > 0 && height > 0
+        raster && width > 0 && height > 0
             ? SkSurfaces::Raster(SkImageInfo::MakeN32Premul(width, height))
             : nullptr;
     surfaceDrawn_ = false;
@@ -249,6 +258,7 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw, bool blank) {
     if (!hasCanvasLocked()) {
       return false;
     }
+#ifdef RNSK_QT_GPU
     if (gpu_) {
       // The render thread replays it.
       SkPictureRecorder recorder;
@@ -261,6 +271,9 @@ bool RNSkQtCanvasItem::renderToCanvas(const DrawCallback &draw, bool blank) {
     } else {
       drawLocked(draw);
     }
+#else
+    drawLocked(draw);
+#endif
     surfaceDrawn_ = true;
     drawnBlank_ = blank;
     drawnRoundedClip_ = roundedClip_;
@@ -304,6 +317,7 @@ void RNSkQtCanvasItem::drawLocked(const DrawCallback &draw) {
   draw(canvas);
 }
 
+#ifdef RNSK_QT_GPU
 QImage RNSkQtCanvasItem::rasterizePictureLocked() const {
   if (picture_ == nullptr) {
     return {};
@@ -324,10 +338,14 @@ QImage RNSkQtCanvasItem::rasterizePictureLocked() const {
   return image;
 }
 
+#endif
+
 QImage RNSkQtCanvasItem::makeSnapshotLocked() const {
+#ifdef RNSK_QT_GPU
   if (gpu_) {
     return rasterizePictureLocked();
   }
+#endif
   if (surface_ == nullptr) {
     return {};
   }
@@ -367,8 +385,8 @@ void RNSkQtCanvasItem::updatePolish() {
     emit newShapeNeedsDraw();
 }
 
-QSGNode *RNSkQtCanvasItem::updateGpuNode(QSGNode *oldNode) {
 #ifdef RNSK_QT_GPU
+QSGNode *RNSkQtCanvasItem::updateGpuNode(QSGNode *oldNode) {
   auto *node = dynamic_cast<RNSkQtGpuCanvasNode *>(oldNode);
   if (node == nullptr) {
     delete oldNode;
@@ -396,11 +414,8 @@ QSGNode *RNSkQtCanvasItem::updateGpuNode(QSGNode *oldNode) {
   }
   node->setRect(boundingRect());
   return node;
-#else
-  delete oldNode;
-  return nullptr;
-#endif
 }
+#endif
 
 QSGNode *RNSkQtCanvasItem::updatePaintNode(QSGNode *oldNode,
                                            UpdatePaintNodeData *) {
@@ -409,10 +424,10 @@ QSGNode *RNSkQtCanvasItem::updatePaintNode(QSGNode *oldNode,
     delete oldNode;
     return nullptr;
   }
+#ifdef RNSK_QT_GPU
   if (gpu_) {
     return updateGpuNode(oldNode);
   }
-#ifdef RNSK_QT_GPU
   if (dynamic_cast<RNSkQtGpuCanvasNode *>(oldNode) != nullptr) {
     delete oldNode;
     oldNode = nullptr;

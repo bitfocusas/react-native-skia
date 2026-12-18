@@ -7,7 +7,9 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
+#ifdef RNSK_QT_GPU
 #include "include/core/SkPicture.h"
+#endif
 #include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
 
@@ -30,8 +32,9 @@ inline void clipToRoundedShape(SkCanvas *canvas,
   }
 }
 
-// The whole surface from `picture`: transparent first, then the picture inside
-// the clip.
+#ifdef RNSK_QT_GPU
+// The GPU path only. The whole surface from `picture`: transparent first, then
+// the picture inside the clip.
 inline void
 drawClippedPicture(SkCanvas *canvas, const sk_sp<SkPicture> &picture,
                    const std::optional<std::variant<SkRRect, SkPath>> &clip,
@@ -42,5 +45,6 @@ drawClippedPicture(SkCanvas *canvas, const sk_sp<SkPicture> &picture,
     clipToRoundedShape(canvas, *clip, toPixels);
   canvas->drawPicture(picture);
 }
+#endif
 
 } // namespace RNSkia

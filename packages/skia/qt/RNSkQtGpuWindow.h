@@ -40,6 +40,8 @@ public:
   void discard(unsigned int texture, sk_sp<SkSurface> surface);
   // Qt's GL context Skia draws with; null before the first draw.
   QOpenGLContext *glContext() const { return glContext_; }
+  // GL_MAX_TEXTURE_SIZE of the current context, asked once.
+  int maxTextureSize();
 
   // For tests and diagnostics, over all windows.
   static int contextsCreated();
@@ -65,6 +67,8 @@ private:
   sk_sp<GrDirectContext> context_;
   QOpenGLContext *glContext_ = nullptr;
   bool contextFailed_ = false;
+  bool warnedNotCurrent_ = false;
+  int maxTextureSize_ = 0;
   std::vector<RNSkQtGpuCanvasNode *> nodes_;
   std::vector<Discarded> discarded_;
   quint64 frames_ = 0;
