@@ -71,11 +71,16 @@ public:
     if (item_ == nullptr) {
       return false;
     }
+    // Without a picture a draw only clears. Ask the draw itself: JS can have
+    // changed the renderer's picture since.
+    const auto *pictureDraw = draw.target<RNSkPictureDraw>();
+    const bool blank =
+        pictureDraw != nullptr && pictureDraw->picture == nullptr;
+    if (blank && item_->isBlank()) {
+      return true;
+    }
     const auto rate = maxRedrawRate_->load();
-    const auto width = item_->pixelWidth();
-    const auto height = item_->pixelHeight();
-    const auto resized = width != drawnWidth_ || height != drawnHeight_;
-    if (rate > 0 && !resized && lastRasterMs_ > 0) {
+    if (rate > 0 && !item_->hasNewShape() && lastRasterMs_ > 0) {
       const auto periodMs = 1000.0 / rate;
       // A little slack for timer jitter, so a steady stream at the cap is
       // not pushed to every other period.
@@ -88,10 +93,12 @@ public:
     if (deferred_ != nullptr) {
       deferred_->stop();
     }
-    lastRasterMs_ = nowMs();
-    drawnWidth_ = width;
-    drawnHeight_ = height;
-    return item_->renderToCanvas(draw);
+    // Clearing does not count, or a canvas's first picture would wait for a
+    // period.
+    if (!blank) {
+      lastRasterMs_ = nowMs();
+    }
+    return item_->renderToCanvas(draw, blank);
   }
 
 private:
@@ -119,8 +126,6 @@ private:
   std::weak_ptr<RNSkView> view_;
   QPointer<QTimer> deferred_;
   double lastRasterMs_ = 0;
-  int drawnWidth_ = -1;
-  int drawnHeight_ = -1;
 };
 
 } // namespace
@@ -132,7 +137,7 @@ public:
     std::shared_ptr<RNSkPictureView> view;
     QMetaObject::Connection releasedConnection;
     QMetaObject::Connection destroyedConnection;
-    QMetaObject::Connection resizedConnection;
+    QMetaObject::Connection newShapeConnection;
   };
 
   Impl(facebook::jsi::Runtime &runtime,
@@ -150,7 +155,7 @@ public:
     for (const auto &[nativeId, attached] : views) {
       QObject::disconnect(attached.releasedConnection);
       QObject::disconnect(attached.destroyedConnection);
-      QObject::disconnect(attached.resizedConnection);
+      QObject::disconnect(attached.newShapeConnection);
       manager->unregisterSkiaView(nativeId);
     }
   }
@@ -163,7 +168,7 @@ public:
     }
     QObject::disconnect(found->second.releasedConnection);
     QObject::disconnect(found->second.destroyedConnection);
-    QObject::disconnect(found->second.resizedConnection);
+    QObject::disconnect(found->second.newShapeConnection);
     auto picture = std::static_pointer_cast<RNSkPictureRenderer>(
                        found->second.view->getRenderer())
                        ->getPicture();
@@ -232,11 +237,12 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
       item, &QObject::destroyed, item,
       [this, nativeId](QObject *) { releasePictureView(nativeId); });
   const auto weakView = std::weak_ptr<RNSkPictureView>(attached.view);
-  attached.resizedConnection = QObject::connect(
-      item, &RNSkQtCanvasItem::surfaceSizeChanged, item,
-      [weakView](int, int) {
+  // Not queued: a new size, or a clip that follows a moving item, belongs in
+  // the frame that shows it. The item also asks when no frame comes.
+  attached.newShapeConnection = QObject::connect(
+      item, &RNSkQtCanvasItem::newShapeNeedsDraw, item, [weakView] {
         if (const auto view = weakView.lock())
-          view->requestRedraw();
+          view->redraw();
       });
   impl_->views.emplace(nativeId, std::move(attached));
 }

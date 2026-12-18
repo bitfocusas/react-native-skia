@@ -121,6 +121,8 @@ if(RNSK_QT_BUILD_SMOKE)
   add_executable(rnskia_qt_canvas_smoke tests/QtCanvasSmokeTest.cpp)
   target_link_libraries(rnskia_qt_canvas_smoke PRIVATE rnskia_qt_canvas Qt6::Test)
   add_test(NAME rnskia_qt_canvas_smoke COMMAND rnskia_qt_canvas_smoke)
+  add_test(NAME rnskia_qt_canvas_smoke_scale_2 COMMAND rnskia_qt_canvas_smoke
+    destructionInAWindowLeavesTheSurfaceAlone)
 
   add_executable(rnskia_qt_canvas_qml_integration
     tests/QtCanvasQmlIntegrationTest.cpp)
@@ -131,4 +133,6 @@ if(RNSK_QT_BUILD_SMOKE)
 
   set_tests_properties(rnskia_qt_canvas_smoke rnskia_qt_canvas_qml_integration
     PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software")
+  set_tests_properties(rnskia_qt_canvas_smoke_scale_2 PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software;QT_SCALE_FACTOR=2")
 endif()

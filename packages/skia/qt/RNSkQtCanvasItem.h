@@ -2,10 +2,16 @@
 
 #include <functional>
 #include <mutex>
+#include <optional>
+#include <variant>
 
 #include <QImage>
+#include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
 
+#include "include/core/SkPath.h"
+#include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
 
 class QSGNode;
@@ -23,6 +29,10 @@ class RNSkQtCanvasItem : public QQuickItem {
 
 public:
   using DrawCallback = std::function<void(SkCanvas *)>;
+  // A path is for shapes that no SkRRect describes. SkRRect scales radii down
+  // until they fit its rectangle, and the inner edge of an uneven border can
+  // have radii that do not.
+  using RoundedClip = std::variant<SkRRect, SkPath>;
 
   RNSkQtCanvasItem();
   ~RNSkQtCanvasItem() override;
@@ -34,7 +44,20 @@ public:
   void setNativeId(int nativeId);
   int pixelWidth() const;
   int pixelHeight() const;
-  bool renderToCanvas(const DrawCallback &draw);
+  // `blank` says that `draw` leaves the surface transparent; see isBlank().
+  bool renderToCanvas(const DrawCallback &draw, bool blank = false);
+  // The last draw was a blank one, and the size and the clip are still the
+  // same. Another blank draw would change nothing. GUI thread.
+  bool isBlank() const;
+  // Keeps every draw inside `clip`, in item coordinates, with smooth edges and
+  // transparent pixels outside. For a host that clips this item to a rounded
+  // shape with a hard edge, as a stencil does. A new value emits
+  // roundedClipChanged() and requests a redraw. The old shape stays until the
+  // host has drawn; see newShapeNeedsDraw(). GUI thread.
+  void setRoundedClip(std::optional<RoundedClip> clip);
+  std::optional<RoundedClip> roundedClip() const;
+  // The surface size or the rounded clip is not the one last drawn. GUI thread.
+  bool hasNewShape() const;
   QImage makeSnapshot() const;
   // How many times renderToCanvas() drew, for tests and diagnostics.
   quint64 rasterCount() const;
@@ -49,26 +72,54 @@ signals:
   void nativeIdReleased(int nativeId);
   void surfaceSizeChanged(int pixelWidth, int pixelHeight);
   void redrawRequested(int nativeId);
+  void roundedClipChanged();
+  // Nothing has drawn this surface size or rounded clip yet. Draw now, not
+  // later. Emitted on the GUI thread, from one of two places:
+  // - When Qt polishes the item, just before the next frame, which then shows
+  //   the draw. So normally once per frame however often the size and clip
+  //   changed, also for a hidden item. The exception is a parent that changes
+  //   them again while Qt still polishes, from its own updatePolish(): that is
+  //   one more draw for the same frame. A size or clip set after that, for
+  //   example from QQuickWindow::afterAnimating with the threaded render loop,
+  //   is drawn for the frame after.
+  // - From the event loop when no frame will come soon: the item has no window,
+  //   or the window is hidden or not exposed.
+  void newShapeNeedsDraw();
 
 protected:
   void geometryChange(const QRectF &newGeometry,
                       const QRectF &oldGeometry) override;
+  void updatePolish() override;
+  bool eventFilter(QObject *watched, QEvent *event) override;
   QSGNode *updatePaintNode(QSGNode *oldNode,
                            UpdatePaintNodeData *data) override;
 
 private:
+  QSize wantedSurfaceSize() const;
   bool ensureRasterSurface();
+  void requestShapeDraw();
+  void scheduleShapeDraw();
+  void drawShapeUnlessFrameComes();
+  void stopWatchingWindow();
+  void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
   qreal devicePixelRatio() const;
 
   // GUI draw/resize and scene-graph snapshot can run on different threads.
   mutable std::mutex rasterMutex_;
   sk_sp<SkSurface> surface_;
+  std::optional<RoundedClip> roundedClip_;
+  std::optional<RoundedClip> drawnRoundedClip_;
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
+  bool surfaceDrawn_ = false;
+  bool drawnBlank_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
+  // While a frame has to draw a new shape: its window, in case it hides first.
+  QPointer<QQuickWindow> watchedWindow_;
+  bool shapeCheckQueued_ = false;
 };
 
 } // namespace RNSkia

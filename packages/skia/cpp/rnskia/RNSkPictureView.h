@@ -35,6 +35,27 @@ namespace RNSkia {
 
 namespace jsi = facebook::jsi;
 
+/**
+ Draws one picture, or only clears when it is null. This is what
+ RNSkPictureRenderer hands to RNSkCanvasProvider::renderToCanvas(), so a
+ provider can read the picture of exactly that draw from the std::function's
+ target().
+ */
+struct RNSkPictureDraw {
+  sk_sp<SkPicture> picture;
+  float pixelDensity;
+
+  void operator()(SkCanvas *canvas) const {
+    canvas->clear(SK_ColorTRANSPARENT);
+    canvas->save();
+    canvas->scale(pixelDensity, pixelDensity);
+    if (picture != nullptr) {
+      canvas->drawPicture(picture);
+    }
+    canvas->restore();
+  }
+};
+
 class RNSkPictureRenderer
     : public RNSkRenderer,
       public std::enable_shared_from_this<RNSkPictureRenderer> {
@@ -68,17 +89,10 @@ private:
   bool performDraw(std::shared_ptr<RNSkCanvasProvider> canvasProvider) {
     // Capture picture pointer while synchronized: JS can replace it while
     // Qt GUI thread is drawing.
-    const auto picture = getPicture();
+    auto picture = getPicture();
     auto pd = _platformContext->getPixelDensity();
-    return canvasProvider->renderToCanvas([=](SkCanvas *canvas) {
-      canvas->clear(SK_ColorTRANSPARENT);
-      canvas->save();
-      canvas->scale(pd, pd);
-      if (picture != nullptr) {
-        canvas->drawPicture(picture);
-      }
-      canvas->restore();
-    });
+    return canvasProvider->renderToCanvas(
+        RNSkPictureDraw{std::move(picture), pd});
   }
 
   std::shared_ptr<RNSkPlatformContext> _platformContext;
