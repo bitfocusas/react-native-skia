@@ -97,6 +97,10 @@ public:
     } else {
       image = _surface->makeImageSnapshot();
     }
+    // Bounds outside the surface give no image; callers report nullptr.
+    if (image == nullptr) {
+      return nullptr;
+    }
 #if defined(SK_GRAPHITE)
     // Only Graphite-backed surfaces have a recorder to snap/submit; a raster
     // surface's snapshot is already a valid CPU image.
