@@ -36,12 +36,39 @@ if(NOT EXISTS "${RNSK_QT_SKIA_LIBRARY}")
     "Missing ${RNSK_QT_SKIA_LIBRARY} in RNSK_QT_SKIA_ROOT.")
 endif()
 
+# manifest.json from scripts/build-linux-cpu-skia.sh names the artifact's
+# backend. linux-x86_64-ganesh-gl turns RNSK_QT_GPU on; an artifact without a
+# manifest (the CI gate builds one) is CPU raster.
+set(RNSK_QT_GPU OFF)
+set(RNSK_QT_SKIA_MANIFEST "${RNSK_QT_SKIA_ROOT}/manifest.json")
+if(EXISTS "${RNSK_QT_SKIA_MANIFEST}")
+  file(READ "${RNSK_QT_SKIA_MANIFEST}" _rnsk_qt_manifest)
+  string(JSON RNSK_QT_SKIA_TARGET ERROR_VARIABLE _rnsk_qt_manifest_error
+    GET "${_rnsk_qt_manifest}" target)
+  if(_rnsk_qt_manifest_error)
+    message(FATAL_ERROR
+      "${RNSK_QT_SKIA_MANIFEST} has no target: ${_rnsk_qt_manifest_error}")
+  endif()
+  if(RNSK_QT_SKIA_TARGET STREQUAL "linux-x86_64-ganesh-gl")
+    set(RNSK_QT_GPU ON)
+  elseif(NOT RNSK_QT_SKIA_TARGET STREQUAL "linux-x86_64-cpu-raster")
+    message(FATAL_ERROR
+      "Unknown Skia artifact target in ${RNSK_QT_SKIA_MANIFEST}: ${RNSK_QT_SKIA_TARGET}")
+  endif()
+endif()
+message(STATUS "RNSkia Qt Skia artifact GPU (Ganesh/GL): ${RNSK_QT_GPU}")
+
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Qml Quick)
 
 add_library(rnskia_qt_skia STATIC IMPORTED GLOBAL)
 set_target_properties(rnskia_qt_skia PROPERTIES
   IMPORTED_LOCATION "${RNSK_QT_SKIA_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${RNSK_QT_SKIA_ROOT}")
+if(RNSK_QT_GPU)
+  # Skia's Ganesh/GL headers compile their declarations only with these.
+  set_property(TARGET rnskia_qt_skia APPEND PROPERTY
+    INTERFACE_COMPILE_DEFINITIONS SK_GANESH SK_GL)
+endif()
 
 add_library(rnskia_qt_canvas STATIC
   RNSkQtCanvasItem.cpp

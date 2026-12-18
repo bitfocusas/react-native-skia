@@ -24,11 +24,28 @@ $RNSK_QT_SKIA_ROOT/
   lib/libskia.a                # CPU core, JSI modules, codecs, dependencies
 ```
 
-Build artifact with CPU raster enabled and every GPU backend disabled. It must
-match Qt container C++ ABI and include headers from same Skia revision as
-`libskia.a`. Bridge artifact retains CPU Skottie, SVG, paragraph, JPEG, PNG,
-and WebP APIs required by common `RNSkManager`; it still creates no GPU
-context. Link ICU with `RNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'`.
+An artifact must match Qt container C++ ABI and include headers from same
+Skia revision as `libskia.a`. Bridge artifact retains CPU Skottie, SVG,
+paragraph, JPEG, PNG, and WebP APIs required by common `RNSkManager`. Link ICU
+with `RNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'`.
+
+`manifest.json` `target` names one of two artifacts:
+
+| `target` | GN args | Backends |
+| --- | --- | --- |
+| `linux-x86_64-cpu-raster` | `skia-linux-cpu.gn` | CPU raster only; every GPU backend disabled |
+| `linux-x86_64-ganesh-gl` | `skia-linux-gl.gn` | CPU raster plus Ganesh on OpenGL |
+
+The GL artifact keeps `skia_use_egl` and `skia_use_x11` off, so `libskia.a`
+references no `gl*`, `egl*`, `glX*`, X11, xcb, or Wayland symbol and adds no
+runtime library. Its host must pass Skia a `GrGLInterface` assembled from
+Qt's `QOpenGLContext::getProcAddress` (`GrGLMakeAssembledInterface`).
+
+CMake reads `manifest.json`: target `linux-x86_64-ganesh-gl` sets
+`RNSK_QT_GPU` to `ON` and adds `SK_GANESH` and `SK_GL` to `rnskia_qt_skia`'s
+interface compile definitions. Target `linux-x86_64-cpu-raster`, or an
+artifact without `manifest.json`, leaves `RNSK_QT_GPU` `OFF` and the build
+unchanged. Any other target fails configuration.
 
 ## Reproducible Linux artifact and smoke test
 
@@ -48,7 +65,14 @@ path must not exist. Artifacts stay external.
 ```sh
 git submodule update --init externals/skia externals/depot_tools
 packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux
+RNSK_QT_SKIA_VARIANT=gl \
+  packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux-gl
 ```
+
+`RNSK_QT_SKIA_VARIANT` is `cpu` (default, `skia-linux-cpu.gn`, target
+`linux-x86_64-cpu-raster`) or `gl` (`skia-linux-gl.gn`, target
+`linux-x86_64-ganesh-gl`); any other value fails. Both variants build the same
+ninja targets from the same locked DEPS.
 
 Script requires immutable image reference. Default is pinned local Qt toolchain
 image `react-native-qt@sha256:88a75994099e6e91034fd29def5a2cf719aa5d5d8254e7d1af9b14c8f4dee8a6`.
@@ -59,15 +83,17 @@ RNSK_QT_DOCKER_IMAGE='registry.example/qt6@sha256:...' \
   packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux
 ```
 
-Build uses `skia-linux-cpu.gn`: Ganesh, Graphite, GL, Vulkan, Dawn, ANGLE,
-EGL, X11, and system font backends are disabled. CPU codecs and JSI modules
+CPU build uses `skia-linux-cpu.gn`: Ganesh, Graphite, GL, Vulkan, Dawn, ANGLE,
+EGL, X11, and system font backends are disabled. `skia-linux-gl.gn` differs
+only in `skia_enable_ganesh = true` and `skia_use_gl = true`. CPU codecs and JSI modules
 are retained. Script fetches only locked Skia DEPS required by those modules.
 Bare `depot_tools` GN wrapper expects a separately bootstrapped GN binary, so script uses locked
 Skia checkout's `bin/fetch-gn`; downloaded pinned GN binary is SHA-256 checked
 before execution. Result contains
 `skia-args.gn` and `manifest.json` with locked Skia revision, image digest, GN
-checksum, and artifact checksums. Keep manifest with artifact; verify it before
-external distribution.
+checksum, artifact target, and artifact checksums. Script writes manifest
+before Qt smoke so CMake sees the target. Keep manifest with artifact; verify
+it before external distribution.
 
 To test a separately supplied artifact:
 

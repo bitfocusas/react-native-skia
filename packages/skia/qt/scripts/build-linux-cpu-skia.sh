@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build locked Linux x86_64 CPU-raster Skia, then run Qt CMake/CTest smoke.
+# Build locked Linux x86_64 Skia, then run Qt CMake/CTest smoke.
+# RNSK_QT_SKIA_VARIANT=cpu (default) builds CPU raster from skia-linux-cpu.gn;
+# gl builds Ganesh/OpenGL from skia-linux-gl.gn.
 set -euo pipefail
 
 readonly DEFAULT_IMAGE="react-native-qt@sha256:88a75994099e6e91034fd29def5a2cf719aa5d5d8254e7d1af9b14c8f4dee8a6"
@@ -17,7 +19,13 @@ inside_container() {
   trap "rm -rf '$work' '$stage'" EXIT
 
   cp -a /source/externals/skia/. "$work/skia"
-  cp /source/packages/skia/qt/scripts/skia-linux-cpu.gn "$work/args.gn"
+  local variant="${RNSK_QT_SKIA_VARIANT:-cpu}" target
+  case "$variant" in
+    cpu) target=linux-x86_64-cpu-raster ;;
+    gl) target=linux-x86_64-ganesh-gl ;;
+    *) fail "unknown RNSK_QT_SKIA_VARIANT: $variant" ;;
+  esac
+  cp "/source/packages/skia/qt/scripts/skia-linux-$variant.gn" "$work/args.gn"
 
   cd "$work/skia"
   # Skottie/SVG/paragraph module builds need these two locked DEPS checkouts.
@@ -71,16 +79,11 @@ inside_container() {
   install -m 0644 "$work/libskia-rn.a" "$stage/lib/libskia.a"
   install -m 0644 "$work/args.gn" "$stage/skia-args.gn"
 
-  cmake -S /source/packages/skia/qt -B "$work/qt-build" -G Ninja \
-    -DRNSK_QT_SKIA_ROOT="$stage" \
-    -DRNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'
-  cmake --build "$work/qt-build" -j"${RNSK_QT_SKIA_JOBS:-$(nproc)}"
-  ctest --test-dir "$work/qt-build" --output-on-failure
-
   RNSK_QT_SKIA_STAGE="$stage" \
   RNSK_QT_SKIA_REVISION="$RNSK_QT_SKIA_REVISION" \
   RNSK_QT_DOCKER_IMAGE="$RNSK_QT_DOCKER_IMAGE" \
   RNSK_QT_GN_SHA256="$GN_SHA256" \
+  RNSK_QT_SKIA_TARGET="$target" \
   python3 - <<'PY'
 import hashlib
 import json
@@ -102,7 +105,7 @@ manifest = {
     "dockerImage": os.environ["RNSK_QT_DOCKER_IMAGE"],
     "gnSha256": os.environ["RNSK_QT_GN_SHA256"],
     "skiaRevision": os.environ["RNSK_QT_SKIA_REVISION"],
-    "target": "linux-x86_64-cpu-raster",
+    "target": os.environ["RNSK_QT_SKIA_TARGET"],
     "files": {
         "include": tree_sha256(root / "include"),
         "modules": tree_sha256(root / "modules"),
@@ -113,6 +116,13 @@ manifest = {
 }
 (root / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 PY
+
+  # Qt CMake reads manifest target, so smoke runs after manifest exists.
+  cmake -S /source/packages/skia/qt -B "$work/qt-build" -G Ninja \
+    -DRNSK_QT_SKIA_ROOT="$stage" \
+    -DRNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'
+  cmake --build "$work/qt-build" -j"${RNSK_QT_SKIA_JOBS:-$(nproc)}"
+  ctest --test-dir "$work/qt-build" --output-on-failure
 
   mv "$stage" "$RNSK_QT_ARTIFACT_DIR"
   trap - EXIT
@@ -160,5 +170,6 @@ docker run --rm --platform linux/amd64 \
   -e "RNSK_QT_SKIA_REVISION=$actual_skia_revision" \
   -e "RNSK_QT_DOCKER_IMAGE=$image" \
   -e "RNSK_QT_SKIA_JOBS=${RNSK_QT_SKIA_JOBS:-}" \
+  -e "RNSK_QT_SKIA_VARIANT=${RNSK_QT_SKIA_VARIANT:-cpu}" \
   "$image" \
   bash /source/packages/skia/qt/scripts/build-linux-cpu-skia.sh --in-container
