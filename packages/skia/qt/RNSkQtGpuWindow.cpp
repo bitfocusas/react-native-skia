@@ -36,6 +36,9 @@ Q_GLOBAL_STATIC(Registry, registry)
 std::atomic<int> contextsMade{0};
 std::atomic<int> contextsLive{0};
 std::atomic<int> texturesLive{0};
+std::atomic<int> glErrorsSeen{0};
+// Injected faults to come, by RNSkQtGpuWindow::TestFault.
+std::atomic<int> faultsToCome[4] = {};
 
 // How often the resource cache usage goes to the debug log, in frames.
 constexpr quint64 kCacheLogFrames = 600;
@@ -119,6 +122,21 @@ int RNSkQtGpuWindow::contextsCreated() { return contextsMade; }
 int RNSkQtGpuWindow::liveContexts() { return contextsLive; }
 int RNSkQtGpuWindow::liveTextures() { return texturesLive; }
 void RNSkQtGpuWindow::countTextures(int change) { texturesLive += change; }
+int RNSkQtGpuWindow::glErrorsTaken() { return glErrorsSeen; }
+void RNSkQtGpuWindow::countGlError() { ++glErrorsSeen; }
+
+void RNSkQtGpuWindow::injectFaultForTests(TestFault fault, int times) {
+  faultsToCome[static_cast<int>(fault)] = times;
+}
+
+bool RNSkQtGpuWindow::faultForTests(TestFault fault) {
+  auto &toCome = faultsToCome[static_cast<int>(fault)];
+  int left = toCome.load();
+  while (left > 0)
+    if (toCome.compare_exchange_weak(left, left - 1))
+      return true;
+  return false;
+}
 
 int RNSkQtGpuWindow::maxTextureSize() {
   if (maxTextureSize_ == 0) {
@@ -139,7 +157,7 @@ bool RNSkQtGpuWindow::ensureContext() {
   auto *current = glContext_;
   ProcSource procs{current, isEglContext(current)};
   const auto interface = GrGLMakeAssembledInterface(&procs, glProc);
-  if (interface != nullptr)
+  if (interface != nullptr && !faultForTests(TestFault::SkiaContext))
     context_ = GrDirectContexts::MakeGL(interface, GrContextOptions());
   if (context_ == nullptr) {
     contextFailed_ = true;
@@ -206,7 +224,7 @@ void RNSkQtGpuWindow::beforeRendering() {
       context_->flushAndSubmit();
     } else {
       freeDiscarded();
-      // Transparent, not undefined, textures.
+      // The nodes hide their textures, which have no storage.
       for (auto *node : nodes_)
         node->render(nullptr);
     }

@@ -49,6 +49,24 @@ public:
   static int liveTextures();
   // Render thread: a canvas node made or deleted a GL texture.
   static void countTextures(int change);
+  // GL errors the canvases took off a context with glGetError, which no later
+  // glGetError reports: a test that watches GL errors adds these.
+  static int glErrorsTaken();
+  static void countGlError();
+
+  // Test-only fault injection; production code never calls it. The next
+  // `times` occurrences of `fault` act as if they failed: a sync without the
+  // window's GL context, a texture allocation that fails (and allocates
+  // nothing), Skia's wrap of the texture, or Skia's context on Qt's.
+  enum class TestFault {
+    SyncContext,
+    TextureAllocation,
+    TextureWrap,
+    SkiaContext
+  };
+  static void injectFaultForTests(TestFault fault, int times = 1);
+  // Any thread: true, once per injected time, when `fault` should happen now.
+  static bool faultForTests(TestFault fault);
 
 private:
   explicit RNSkQtGpuWindow(QQuickWindow *window);

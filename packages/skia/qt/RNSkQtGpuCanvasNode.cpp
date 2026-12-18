@@ -1,5 +1,6 @@
 #include "RNSkQtGpuCanvasNode.h"
 
+#include <QByteArray>
 #include <QLoggingCategory>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -42,17 +43,19 @@ RNSkQtGpuCanvasNode::~RNSkQtGpuCanvasNode() {
 
 bool RNSkQtGpuCanvasNode::sync(const RNSkQtGpuPicture &picture) {
   auto *context = QOpenGLContext::currentContext();
-  if (context == nullptr ||
+  if (RNSkQtGpuWindow::faultForTests(RNSkQtGpuWindow::TestFault::SyncContext) ||
+      context == nullptr ||
       (owner_->glContext() != nullptr && context != owner_->glContext()))
     return false;
   if (texture_ == 0 || picture.pixelSize != textureSize_) {
-    releaseGpuResources();
     // Binds nothing, so Qt's GL state stays as it was. The storage comes at
-    // draw time, inside the external block.
+    // draw time, inside the external block. Without a name the node keeps
+    // what it has.
     GLuint texture = 0;
     context->functions()->glGenTextures(1, &texture);
     if (texture == 0)
       return false;
+    releaseGpuResources();
     texture_ = texture;
     RNSkQtGpuWindow::countTextures(1);
     textureSize_ = picture.pixelSize;
@@ -66,6 +69,8 @@ bool RNSkQtGpuCanvasNode::sync(const RNSkQtGpuPicture &picture) {
     setTexture(QNativeInterface::QSGOpenGLTexture::fromNative(
         texture_, window_, failurePending_ ? QSize(1, 1) : textureSize_,
         QQuickWindow::TextureHasAlphaChannel));
+    // No storage yet: nothing to show until render() draws it.
+    hide(true);
     dirty_ = true;
   }
   if (dirty_ || picture.version != picture_.version) {
@@ -76,27 +81,29 @@ bool RNSkQtGpuCanvasNode::sync(const RNSkQtGpuPicture &picture) {
   return true;
 }
 
-void RNSkQtGpuCanvasNode::fail(Failure cause, GrDirectContext *context,
-                               const char *why) {
+void RNSkQtGpuCanvasNode::hide(bool hidden) {
+  if (hidden_ == hidden)
+    return;
+  hidden_ = hidden;
+  markDirty(DirtySubtreeBlocked);
+}
+
+void RNSkQtGpuCanvasNode::warnOnce(Failure cause, const char *message) {
+  if ((warned_ & cause) != 0)
+    return;
+  warned_ |= cause;
+  qCWarning(lcRNSkQtGpu, "Skia canvas of %dx%d pixels %s", textureSize_.width(),
+            textureSize_.height(), message);
+}
+
+void RNSkQtGpuCanvasNode::fail(Failure cause, const char *why) {
+  // No fallback storage, which could fail as well: the node shows nothing.
   failed_ = true;
   failurePending_ = false;
   surface_.reset();
-  auto *gl = QOpenGLContext::currentContext()->functions();
-  const quint32 transparent = 0;
-  gl->glBindTexture(GL_TEXTURE_2D, texture_);
-  gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA,
-                   GL_UNSIGNED_BYTE, &transparent);
-  gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-  gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-  gl->glBindTexture(GL_TEXTURE_2D, 0);
-  if (context != nullptr)
-    context->resetContext(kTextureBinding_GrGLBackendState |
-                          kPixelStore_GrGLBackendState);
-  if ((warned_ & cause) == 0) {
-    warned_ |= cause;
-    qCWarning(lcRNSkQtGpu, "Skia canvas of %dx%d pixels stays empty: %s",
-              textureSize_.width(), textureSize_.height(), why);
-  }
+  hide(true);
+  if ((warned_ & cause) == 0)
+    warnOnce(cause, QByteArray("stays empty: ").append(why).constData());
 }
 
 void RNSkQtGpuCanvasNode::render(GrDirectContext *context) {
@@ -106,24 +113,42 @@ void RNSkQtGpuCanvasNode::render(GrDirectContext *context) {
   if (failed_)
     return; // not again at this size
   if (failurePending_) {
-    fail(pendingFailure_, context, "larger than GL_MAX_TEXTURE_SIZE");
+    fail(pendingFailure_, "larger than GL_MAX_TEXTURE_SIZE");
     return;
   }
   if (context == nullptr) {
-    fail(kNoSkiaContext, context, "Skia cannot use Qt's GL context");
+    fail(kNoSkiaContext, "Skia cannot use Qt's GL context");
     return;
   }
   const int width = textureSize_.width(), height = textureSize_.height();
   if (surface_ == nullptr) {
     auto *gl = QOpenGLContext::currentContext()->functions();
-    // An error from before is not this allocation's.
-    for (GLenum error = gl->glGetError(); error != GL_NO_ERROR;
-         error = gl->glGetError())
-      qCWarning(lcRNSkQtGpu, "GL error 0x%x before a canvas texture", error);
+    // An error from before is not this allocation's. It is counted for tests
+    // that watch GL errors, as glGetError no longer reports it, and logged
+    // once. Bounded: a lost context may report one without end.
+    for (int i = 0; i < 64; ++i) {
+      const GLenum error = gl->glGetError();
+      if (error == GL_NO_ERROR)
+        break;
+      RNSkQtGpuWindow::countGlError();
+      if ((warned_ & kErrorBefore) == 0)
+        warnOnce(kErrorBefore,
+                 QByteArray("found GL error 0x")
+                     .append(QByteArray::number(error, 16))
+                     .append(" pending before its texture allocation, not "
+                             "its own; later ones are counted, not logged")
+                     .constData());
+    }
     gl->glBindTexture(GL_TEXTURE_2D, texture_);
-    gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA,
-                     GL_UNSIGNED_BYTE, nullptr);
-    const GLenum error = gl->glGetError();
+    GLenum error = GL_OUT_OF_MEMORY;
+    if (!RNSkQtGpuWindow::faultForTests(
+            RNSkQtGpuWindow::TestFault::TextureAllocation)) {
+      gl->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA,
+                       GL_UNSIGNED_BYTE, nullptr);
+      error = gl->glGetError();
+      if (error != GL_NO_ERROR)
+        RNSkQtGpuWindow::countGlError();
+    }
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -132,21 +157,25 @@ void RNSkQtGpuCanvasNode::render(GrDirectContext *context) {
     // Skia caches the texture binding.
     context->resetContext(kTextureBinding_GrGLBackendState);
     if (error != GL_NO_ERROR) {
-      fail(kAllocation, context, "GL could not allocate its texture");
+      fail(kAllocation, "GL could not allocate its texture");
       return;
     }
     const GrGLTextureInfo info{GL_TEXTURE_2D, texture_, GL_RGBA8};
-    surface_ = SkSurfaces::WrapBackendTexture(
-        context,
-        GrBackendTextures::MakeGL(width, height, skgpu::Mipmapped::kNo, info),
-        kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, nullptr, nullptr);
+    if (!RNSkQtGpuWindow::faultForTests(
+            RNSkQtGpuWindow::TestFault::TextureWrap))
+      surface_ = SkSurfaces::WrapBackendTexture(
+          context,
+          GrBackendTextures::MakeGL(width, height, skgpu::Mipmapped::kNo, info),
+          kTopLeft_GrSurfaceOrigin, 0, kRGBA_8888_SkColorType, nullptr,
+          nullptr);
     if (surface_ == nullptr) {
-      fail(kWrap, context, "Skia could not draw into its GL texture");
+      fail(kWrap, "Skia could not draw into its GL texture");
       return;
     }
   }
   drawClippedPicture(surface_->getCanvas(), picture_.picture, picture_.clip,
                      picture_.toPixels);
+  hide(false);
 }
 
 void RNSkQtGpuCanvasNode::releaseGpuResources() {

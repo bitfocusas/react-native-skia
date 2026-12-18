@@ -409,6 +409,11 @@ QSGNode *RNSkQtCanvasItem::updateGpuNode(QSGNode *oldNode) {
     node = new RNSkQtGpuCanvasNode(owner, window());
   }
   if (!node->sync(picture)) {
+    // Without the window's GL context: the node keeps what it shows, and the
+    // picture stays here for another sync, which nothing else may ask for.
+    QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
+    if (node->hasTexture())
+      return node;
     delete node;
     return nullptr;
   }

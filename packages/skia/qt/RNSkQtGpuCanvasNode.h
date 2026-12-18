@@ -46,22 +46,27 @@ public:
 
   // Sync (GUI thread blocked). A new size makes a new texture; the old one
   // goes to the window to free in the external block. A size over the GL
-  // limit gets no storage of that size (see render()). False without the
-  // window's GL context current.
+  // limit gets no storage of that size (see render()). False, with nothing
+  // changed, without the window's GL context current or a texture name.
   bool sync(const RNSkQtGpuPicture &picture);
   bool dirty() const { return dirty_; }
+  bool hasTexture() const { return texture_ != 0; }
   // beforeRendering, inside begin/endExternalCommands, with the window's GL
   // context current; after resetContext() when `context` is not null. Null:
   // Skia could not use the GL context.
   //
-  // A texture that cannot be drawn (too large, no Skia context, allocation or
-  // Skia's wrap failed) gets a 1x1 transparent storage instead, so Qt samples
-  // transparency, never undefined memory. It is not tried again at that size;
+  // The node shows only a texture this has drawn: a new texture is hidden
+  // until its first draw. One that cannot be drawn (too large, no Skia
+  // context, allocation or Skia's wrap failed) stays hidden, so Qt never
+  // samples a texture without storage, and is not tried again at that size;
   // a new size tries again. Each cause is logged once per node.
   void render(GrDirectContext *context);
   // The scene graph goes while the node lives: its texture and surface go to
   // the window, to free with the context current.
   void releaseGpuResources();
+
+  // A hidden node draws nothing; Qt's renderer skips a blocked subtree.
+  bool isSubtreeBlocked() const override { return hidden_; }
 
 private:
   enum Failure : unsigned {
@@ -69,8 +74,12 @@ private:
     kNoSkiaContext = 2,
     kAllocation = 4,
     kWrap = 8,
+    // Not a failure: a GL error from before, taken off the context.
+    kErrorBefore = 16,
   };
-  void fail(Failure cause, GrDirectContext *context, const char *why);
+  void fail(Failure cause, const char *why);
+  void warnOnce(Failure cause, const char *message);
+  void hide(bool hidden);
 
   RNSkQtGpuWindow *owner_;
   QQuickWindow *window_;
@@ -79,7 +88,8 @@ private:
   sk_sp<SkSurface> surface_;
   RNSkQtGpuPicture picture_;
   bool dirty_ = false;
-  // This texture shows transparency: drawing at its size failed.
+  // Nothing drawn into this texture yet, or drawing at its size failed.
+  bool hidden_ = true;
   bool failed_ = false;
   Failure pendingFailure_ = kTooLarge;
   bool failurePending_ = false;
