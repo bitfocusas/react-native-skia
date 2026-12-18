@@ -262,9 +262,10 @@ layout, Fabric descriptor/view registration, and call-invoker lifetime.
 `RNSkQtPlatformContext` supports queued Qt main-thread dispatch, local plain
 paths, `file://`, and `qrc:/` streams, `qCritical` error logging, CPU raster
 offscreen surfaces, and Skia empty custom font manager (font bytes remain usable
-through upstream APIs). Native-view screenshots, video, native buffers, GPU
-textures, and GPU contexts throw explicit unsupported errors. HTTP/network URIs
-are not loaded.
+through upstream APIs). `getDirectContext()` returns `nullptr`, so raster
+image calls from JS (`makeImageSnapshot`, `readPixels`, `makeNonTextureImage`)
+work. Native-view screenshots, video, native buffers, and GPU textures throw
+explicit unsupported errors. HTTP/network URIs are not loaded.
 
 Fabric component descriptor/view registration, TurboModule registration, JS/TS
 exports, input/event bridging, React lifecycle ownership, and production

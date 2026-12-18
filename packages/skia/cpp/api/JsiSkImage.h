@@ -335,8 +335,13 @@ public:
 #if defined(SK_GRAPHITE)
     auto rasterImage = DawnContext::getInstance().MakeRasterImage(getObject());
 #else
-    auto grContext = getContext()->getDirectContext();
     auto image = getObject();
+    // A raster image is its own non-texture image; only a texture-backed one
+    // needs a GPU context to read back (Qt hands JS no context).
+    if (!image->isTextureBacked()) {
+      return std::make_shared<JsiSkImage>(getContext(), std::move(image));
+    }
+    auto grContext = getContext()->getDirectContext();
     if (!grContext) {
       throw std::runtime_error("No GPU context available.");
     }
