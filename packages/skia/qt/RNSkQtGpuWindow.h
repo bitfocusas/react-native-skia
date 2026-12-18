@@ -1,0 +1,73 @@
+#pragma once
+
+#include <QObject>
+
+#include <vector>
+
+#include "include/core/SkRefCnt.h"
+#include "include/core/SkSurface.h"
+#include "include/gpu/ganesh/GrDirectContext.h"
+
+class QOpenGLContext;
+class QQuickWindow;
+
+namespace RNSkia {
+
+class RNSkQtGpuCanvasNode;
+
+// Skia's Ganesh context for one QQuickWindow on the OpenGL scene graph. A child
+// of the window, made on the GUI thread on first use; everything else runs on
+// the window's render thread. It makes one GrDirectContext on Qt's own GL
+// context in the first beforeRendering that has work, draws every dirty canvas
+// node of the window there in one external-commands block, and frees the
+// context when the scene graph is invalidated.
+class RNSkQtGpuWindow final : public QObject {
+  Q_OBJECT
+
+public:
+  // GUI thread.
+  static RNSkQtGpuWindow *forWindow(QQuickWindow *window);
+  // Any thread.
+  static RNSkQtGpuWindow *find(const QQuickWindow *window);
+
+  ~RNSkQtGpuWindow() override;
+
+  // Render thread.
+  void addNode(RNSkQtGpuCanvasNode *node);
+  void removeNode(RNSkQtGpuCanvasNode *node);
+  // A texture and its Skia surface to free in the next frame, inside the
+  // external block, or when the scene graph goes.
+  void discard(unsigned int texture, sk_sp<SkSurface> surface);
+  // Qt's GL context Skia draws with; null before the first draw.
+  QOpenGLContext *glContext() const { return glContext_; }
+
+  // For tests and diagnostics, over all windows.
+  static int contextsCreated();
+  static int liveContexts();
+  static int liveTextures();
+  // Render thread: a canvas node made or deleted a GL texture.
+  static void countTextures(int change);
+
+private:
+  explicit RNSkQtGpuWindow(QQuickWindow *window);
+
+  void beforeRendering();
+  void invalidated();
+  bool ensureContext();
+  void freeDiscarded();
+
+  struct Discarded {
+    unsigned int texture;
+    sk_sp<SkSurface> surface;
+  };
+
+  QQuickWindow *window_;
+  sk_sp<GrDirectContext> context_;
+  QOpenGLContext *glContext_ = nullptr;
+  bool contextFailed_ = false;
+  std::vector<RNSkQtGpuCanvasNode *> nodes_;
+  std::vector<Discarded> discarded_;
+  quint64 frames_ = 0;
+};
+
+} // namespace RNSkia

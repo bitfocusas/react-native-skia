@@ -1,0 +1,235 @@
+#include "RNSkQtGpuWindow.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
+#include <QHash>
+#include <QLoggingCategory>
+#include <QMutex>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QQuickWindow>
+#include <QtGui/qopenglcontext_platform.h>
+
+#include "RNSkQtGpuCanvasNode.h"
+#include "include/gpu/ganesh/GrContextOptions.h"
+#include "include/gpu/ganesh/gl/GrGLAssembleInterface.h"
+#include "include/gpu/ganesh/gl/GrGLDirectContext.h"
+#include "include/gpu/ganesh/gl/GrGLInterface.h"
+#include "include/gpu/ganesh/gl/GrGLTypes.h"
+
+// Debug output only when asked for, as with
+// QT_LOGGING_RULES=rnqt.skia.gpu.debug=true.
+Q_LOGGING_CATEGORY(lcRNSkQtGpu, "rnqt.skia.gpu", QtWarningMsg)
+
+namespace RNSkia {
+namespace {
+
+struct Registry {
+  QMutex mutex;
+  QHash<const QQuickWindow *, RNSkQtGpuWindow *> windows;
+};
+// A window can outlive the statics, at exit.
+Q_GLOBAL_STATIC(Registry, registry)
+
+std::atomic<int> contextsMade{0};
+std::atomic<int> contextsLive{0};
+std::atomic<int> texturesLive{0};
+
+// How often the resource cache usage goes to the debug log, in frames.
+constexpr quint64 kCacheLogFrames = 600;
+
+struct ProcSource {
+  QOpenGLContext *context;
+  bool egl;
+};
+
+bool isEglContext(QOpenGLContext *context) {
+#if QT_CONFIG(egl)
+  return context->nativeInterface<QNativeInterface::QEGLContext>() != nullptr;
+#else
+  Q_UNUSED(context);
+  return false;
+#endif
+}
+
+// Every GL function Skia uses comes from Qt's context; the artifact links no
+// GL library. Skia also asks for eglQueryString and eglGetCurrentDisplay to
+// read EGL extensions. glXGetProcAddress answers any name with a stub, so on a
+// GLX context (xcb) those calls would crash: egl* functions only for an EGL
+// context (Wayland, eglfs).
+GrGLFuncPtr glProc(void *source, const char name[]) {
+  const auto *procs = static_cast<const ProcSource *>(source);
+  if (!procs->egl && std::strncmp(name, "egl", 3) == 0)
+    return nullptr;
+  return reinterpret_cast<GrGLFuncPtr>(procs->context->getProcAddress(name));
+}
+
+} // namespace
+
+RNSkQtGpuWindow *RNSkQtGpuWindow::find(const QQuickWindow *window) {
+  if (registry.isDestroyed())
+    return nullptr;
+  QMutexLocker lock(&registry->mutex);
+  return registry->windows.value(window, nullptr);
+}
+
+RNSkQtGpuWindow *RNSkQtGpuWindow::forWindow(QQuickWindow *window) {
+  if (auto *existing = find(window))
+    return existing;
+  return new RNSkQtGpuWindow(window);
+}
+
+RNSkQtGpuWindow::RNSkQtGpuWindow(QQuickWindow *window)
+    : QObject(window), window_(window) {
+  {
+    QMutexLocker lock(&registry->mutex);
+    registry->windows.insert(window, this);
+  }
+  // Both arrive on the render thread.
+  connect(window, &QQuickWindow::beforeRendering, this,
+          &RNSkQtGpuWindow::beforeRendering, Qt::DirectConnection);
+  connect(window, &QQuickWindow::sceneGraphInvalidated, this,
+          &RNSkQtGpuWindow::invalidated, Qt::DirectConnection);
+}
+
+RNSkQtGpuWindow::~RNSkQtGpuWindow() {
+  // The window's scene graph is gone by now: ~QQuickWindow cleans up its
+  // nodes and invalidates it before it deletes its children.
+  if (registry.isDestroyed())
+    return;
+  QMutexLocker lock(&registry->mutex);
+  registry->windows.remove(window_);
+}
+
+void RNSkQtGpuWindow::addNode(RNSkQtGpuCanvasNode *node) {
+  nodes_.push_back(node);
+}
+
+void RNSkQtGpuWindow::removeNode(RNSkQtGpuCanvasNode *node) {
+  nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
+}
+
+void RNSkQtGpuWindow::discard(unsigned int texture, sk_sp<SkSurface> surface) {
+  discarded_.push_back({texture, std::move(surface)});
+}
+
+int RNSkQtGpuWindow::contextsCreated() { return contextsMade; }
+int RNSkQtGpuWindow::liveContexts() { return contextsLive; }
+int RNSkQtGpuWindow::liveTextures() { return texturesLive; }
+void RNSkQtGpuWindow::countTextures(int change) { texturesLive += change; }
+
+bool RNSkQtGpuWindow::ensureContext() {
+  if (context_ != nullptr)
+    return true;
+  if (contextFailed_)
+    return false;
+  auto *current = QOpenGLContext::currentContext();
+  if (current == nullptr) {
+    qCWarning(lcRNSkQtGpu, "beforeRendering without a current GL context");
+    return false;
+  }
+  ProcSource procs{current, isEglContext(current)};
+  const auto interface = GrGLMakeAssembledInterface(&procs, glProc);
+  if (interface != nullptr)
+    context_ = GrDirectContexts::MakeGL(interface, GrContextOptions());
+  if (context_ == nullptr) {
+    contextFailed_ = true;
+    qCWarning(lcRNSkQtGpu,
+              "Skia could not use Qt's %s GL context; GPU "
+              "canvases in this window stay empty",
+              procs.egl ? "EGL" : "non-EGL");
+    return false;
+  }
+  glContext_ = current;
+  ++contextsMade;
+  ++contextsLive;
+  qCDebug(lcRNSkQtGpu, "GrDirectContext on Qt's %s %s context",
+          procs.egl ? "EGL" : "non-EGL",
+          current->isOpenGLES() ? "OpenGL ES" : "OpenGL");
+  return true;
+}
+
+void RNSkQtGpuWindow::freeDiscarded() {
+  if (discarded_.empty())
+    return;
+  // Skia lets go of a texture before it is deleted.
+  for (auto &item : discarded_)
+    item.surface.reset();
+  auto *gl = QOpenGLContext::currentContext()->functions();
+  for (auto &item : discarded_) {
+    GLuint texture = item.texture;
+    gl->glDeleteTextures(1, &texture);
+    countTextures(-1);
+  }
+  discarded_.clear();
+  if (context_ != nullptr)
+    context_->resetContext(kTextureBinding_GrGLBackendState);
+}
+
+void RNSkQtGpuWindow::beforeRendering() {
+  ++frames_;
+  const bool work =
+      !discarded_.empty() || std::any_of(nodes_.begin(), nodes_.end(),
+                                         [](const RNSkQtGpuCanvasNode *node) {
+                                           return node->dirty();
+                                         });
+  if (work) {
+    // Qt's GL commands so far run first; afterwards Qt restores its own state.
+    window_->beginExternalCommands();
+    if (ensureContext()) {
+      // Qt changed GL state since Skia last drew, and Skia caches it.
+      context_->resetContext();
+      freeDiscarded();
+      for (auto *node : nodes_)
+        node->render(context_.get());
+      context_->flushAndSubmit();
+    } else if (QOpenGLContext::currentContext() != nullptr) {
+      freeDiscarded();
+    }
+    window_->endExternalCommands();
+  }
+  if (context_ != nullptr && frames_ % kCacheLogFrames == 0 &&
+      lcRNSkQtGpu().isDebugEnabled()) {
+    int resources = 0;
+    size_t bytes = 0;
+    context_->getResourceCacheUsage(&resources, &bytes);
+    qCDebug(lcRNSkQtGpu, "Skia GPU resource cache: %d resources, %zu bytes",
+            resources, bytes);
+  }
+}
+
+void RNSkQtGpuWindow::invalidated() {
+  // Qt deletes the nodes before this; any left give their objects up here.
+  for (auto *node : nodes_)
+    node->releaseGpuResources();
+  auto *current = QOpenGLContext::currentContext();
+  if (current != nullptr && (glContext_ == nullptr || current == glContext_)) {
+    freeDiscarded();
+    if (context_ != nullptr) {
+      context_->flushAndSubmit();
+      context_.reset();
+      --contextsLive;
+    }
+  } else {
+    // Never a GL call without the context: Skia forgets its objects, and the
+    // textures are left to the driver.
+    qCWarning(lcRNSkQtGpu,
+              "scene graph invalidated without its GL context current; %zu "
+              "canvas textures leak",
+              discarded_.size());
+    if (context_ != nullptr) {
+      context_->abandonContext();
+      context_.reset();
+      --contextsLive;
+    }
+    for (auto &item : discarded_)
+      item.surface.reset();
+    discarded_.clear();
+  }
+  glContext_ = nullptr;
+  contextFailed_ = false;
+}
+
+} // namespace RNSkia

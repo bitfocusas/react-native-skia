@@ -10,7 +10,9 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 
+#include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPicture.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkSurface.h"
 
@@ -19,7 +21,12 @@ class SkCanvas;
 
 namespace RNSkia {
 
-// CPU-raster counterpart of RNSkCanvasProvider's render callback contract.
+// Qt Quick host of RNSkCanvasProvider's render callback contract. Draws on
+// one of two paths, picked per window (see usesGpu()):
+// - CPU: each draw rasterizes into an SkSurface on the GUI thread; the frame
+//   uploads it as a texture.
+// - GPU: each draw records an SkPicture on the GUI thread; the render thread
+//   replays it with Skia's Ganesh into a GL texture (RNSkQtGpuWindow).
 class RNSkQtCanvasItem : public QQuickItem {
   Q_OBJECT
   Q_PROPERTY(
@@ -40,6 +47,12 @@ public:
   RNSkQtCanvasItem(const RNSkQtCanvasItem &) = delete;
   RNSkQtCanvasItem &operator=(const RNSkQtCanvasItem &) = delete;
 
+  // Whether a canvas in `window` draws with Skia's Ganesh on Qt's OpenGL
+  // context: only with the Ganesh/GL artifact (RNSK_QT_GPU) and the window's
+  // scene graph on OpenGL. False while the window cannot tell its graphics
+  // API yet. GUI thread.
+  static bool usesGpu(const QQuickWindow *window);
+
   int nativeId() const;
   void setNativeId(int nativeId);
   int pixelWidth() const;
@@ -58,8 +71,10 @@ public:
   std::optional<RoundedClip> roundedClip() const;
   // The surface size or the rounded clip is not the one last drawn. GUI thread.
   bool hasNewShape() const;
+  // The last draw. On the GPU path, the last picture rasterized on the CPU.
   QImage makeSnapshot() const;
-  // How many times renderToCanvas() drew, for tests and diagnostics.
+  // How many times renderToCanvas() drew, on either path, for tests and
+  // diagnostics.
   quint64 rasterCount() const;
 
   // Host calls this on detach; destruction releases any remaining id too.
@@ -96,6 +111,10 @@ protected:
 
 private:
   QSize wantedSurfaceSize() const;
+  bool updatePath();
+  bool hasCanvasLocked() const;
+  SkMatrix toPixelsLocked() const;
+  QSGNode *updateGpuNode(QSGNode *oldNode);
   bool ensureRasterSurface();
   void requestShapeDraw();
   void scheduleShapeDraw();
@@ -103,6 +122,7 @@ private:
   void stopWatchingWindow();
   void drawLocked(const DrawCallback &draw);
   QImage makeSnapshotLocked() const;
+  QImage rasterizePictureLocked() const;
   qreal devicePixelRatio() const;
 
   // GUI draw/resize and scene-graph snapshot can run on different threads.
@@ -117,6 +137,16 @@ private:
   bool drawnBlank_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
+  // The GPU path: no surface_; each draw records picture_ instead. GUI thread
+  // writes; the scene graph copies them in sync.
+  bool gpu_ = false;
+  sk_sp<SkPicture> picture_;
+  QSize pictureSize_;
+  std::optional<RoundedClip> pictureClip_;
+  SkMatrix pictureToPixels_;
+  quint64 pictureVersion_ = 0;
+  // While the window cannot tell its graphics API yet.
+  QMetaObject::Connection graphicsApiConnection_;
   // While a frame has to draw a new shape: its window, in case it hides first.
   QPointer<QQuickWindow> watchedWindow_;
   bool shapeCheckQueued_ = false;

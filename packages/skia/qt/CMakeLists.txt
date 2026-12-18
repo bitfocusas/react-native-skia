@@ -74,7 +74,17 @@ add_library(rnskia_qt_canvas STATIC
   RNSkQtCanvasItem.cpp
   RNSkQtCanvasItem.h
   RNSkQtQmlRegistration.cpp
-  RNSkQtQmlRegistration.h)
+  RNSkQtQmlRegistration.h
+  RNSkQtRoundedClip.h)
+if(RNSK_QT_GPU)
+  # The GPU canvas path: Ganesh on Qt's OpenGL context, on the render thread.
+  target_sources(rnskia_qt_canvas PRIVATE
+    RNSkQtGpuCanvasNode.cpp
+    RNSkQtGpuCanvasNode.h
+    RNSkQtGpuWindow.cpp
+    RNSkQtGpuWindow.h)
+  target_compile_definitions(rnskia_qt_canvas PUBLIC RNSK_QT_GPU=1)
+endif()
 target_compile_features(rnskia_qt_canvas PUBLIC cxx_std_17)
 target_include_directories(rnskia_qt_canvas PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rnskia_qt_canvas
