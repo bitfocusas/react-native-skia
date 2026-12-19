@@ -409,10 +409,11 @@ QSGNode *RNSkQtCanvasItem::updateGpuNode(QSGNode *oldNode) {
     node = new RNSkQtGpuCanvasNode(owner, window());
   }
   if (!node->sync(picture)) {
-    // Without the window's GL context: the node keeps what it shows, and the
-    // picture stays here for another sync, which nothing else may ask for.
+    // Without the window's GL context: the picture stays here for another
+    // sync, which nothing else may ask for. The node keeps what it shows only
+    // at the picture's size, never a texture of the old size.
     QMetaObject::invokeMethod(this, [this] { update(); }, Qt::QueuedConnection);
-    if (node->hasTexture())
+    if (node->hasTexture() && node->textureSize() == picture.pixelSize)
       return node;
     delete node;
     return nullptr;

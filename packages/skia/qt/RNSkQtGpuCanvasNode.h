@@ -51,6 +51,7 @@ public:
   bool sync(const RNSkQtGpuPicture &picture);
   bool dirty() const { return dirty_; }
   bool hasTexture() const { return texture_ != 0; }
+  QSize textureSize() const { return textureSize_; }
   // beforeRendering, inside begin/endExternalCommands, with the window's GL
   // context current; after resetContext() when `context` is not null. Null:
   // Skia could not use the GL context.
