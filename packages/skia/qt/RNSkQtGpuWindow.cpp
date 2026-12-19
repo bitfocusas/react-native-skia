@@ -8,6 +8,7 @@
 #include <QLoggingCategory>
 #include <QMutex>
 #include <QOpenGLContext>
+#include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
 #include <QQuickWindow>
 #include <QtGui/qopenglcontext_platform.h>
@@ -172,6 +173,16 @@ bool RNSkQtGpuWindow::ensureContext() {
               procs.egl ? "EGL" : "non-EGL");
     return false;
   }
+  const auto version = current->format().version();
+  if (current->isOpenGLES() ? version >= qMakePair(3, 0)
+                            : version >= qMakePair(3, 3)) {
+    auto *gl = current->functions();
+    GLint attributes = 0, units = 0;
+    gl->glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &attributes);
+    gl->glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+    vertexAttributes_ = std::max(attributes, 0);
+    textureUnits_ = std::max(units, 0);
+  }
   ++contextsMade;
   ++contextsLive;
   qCDebug(lcRNSkQtGpu, "GrDirectContext on Qt's %s %s context",
@@ -195,6 +206,25 @@ void RNSkQtGpuWindow::freeDiscarded() {
   discarded_.clear();
   if (context_ != nullptr)
     context_->resetContext(kTextureBinding_GrGLBackendState);
+}
+
+void RNSkQtGpuWindow::handBackToQt() {
+  // Qt 6.4's GL backend never sets two things it takes to be zero, and
+  // endExternalCommands() restores neither (qrhigles2.cpp, qtbase v6.4.2):
+  // - each vertex attribute's divisor. executeCommandBuffer() starts from
+  //   "no divisor set" and resets only the ones it set itself. On a
+  //   compatibility profile or OpenGL ES context it draws in vertex array
+  //   object 0, which Skia draws in too.
+  // - the sampler object of each texture unit: it never calls glBindSampler.
+  // Ganesh sets both, for example per-instance attributes for a stroke and a
+  // sampler for its atlas. A divisor left on an attribute makes every Qt draw
+  // fetch one vertex: the window shows the clear colour, this frame and every
+  // later one, as Skia does not draw again until a canvas changes.
+  auto *gl = glContext_->extraFunctions();
+  for (int i = 0; i < vertexAttributes_; ++i)
+    gl->glVertexAttribDivisor(GLuint(i), 0);
+  for (int unit = 0; unit < textureUnits_; ++unit)
+    gl->glBindSampler(GLuint(unit), 0);
 }
 
 void RNSkQtGpuWindow::beforeRendering() {
@@ -228,6 +258,7 @@ void RNSkQtGpuWindow::beforeRendering() {
       for (auto *node : nodes_)
         node->render(context_.get());
       context_->flushAndSubmit();
+      handBackToQt();
     } else {
       freeDiscarded();
       // The nodes hide their textures, which have no storage.
@@ -278,6 +309,8 @@ void RNSkQtGpuWindow::invalidated() {
   contextFailed_ = false;
   warnedNotCurrent_ = false;
   maxTextureSize_ = 0;
+  vertexAttributes_ = 0;
+  textureUnits_ = 0;
 }
 
 } // namespace RNSkia

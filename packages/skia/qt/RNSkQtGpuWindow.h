@@ -81,6 +81,7 @@ private:
   void invalidated();
   bool ensureContext();
   void freeDiscarded();
+  void handBackToQt();
 
   struct Discarded {
     unsigned int texture;
@@ -93,6 +94,11 @@ private:
   bool contextFailed_ = false;
   bool warnedNotCurrent_ = false;
   int maxTextureSize_ = 0;
+  // What handBackToQt() sets back, asked with the context. Zero where the
+  // context has no instancing or sampler objects, as GL before 3.3 and
+  // OpenGL ES 2, which Skia then does not use either.
+  int vertexAttributes_ = 0;
+  int textureUnits_ = 0;
   std::vector<RNSkQtGpuCanvasNode *> nodes_;
   std::vector<Discarded> discarded_;
   quint64 frames_ = 0;
