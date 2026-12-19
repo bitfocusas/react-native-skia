@@ -46,13 +46,16 @@ Q_GLOBAL_STATIC(Registry, registry)
 std::atomic<int> contextsMade{0};
 std::atomic<int> contextsLive{0};
 std::atomic<int> texturesLive{0};
+std::atomic<int> texturesAbandoned{0};
 std::atomic<int> glErrorsSeen{0};
 std::atomic<int> blocksBegun{0};
 std::atomic<int> replays{0};
 // Injected faults to come, by RNSkQtGpuWindow::TestFault.
-std::atomic<int> faultsToCome[4] = {};
+std::atomic<int> faultsToCome[5] = {};
 
-// How often the resource cache usage goes to the debug log, in frames.
+// How often the resource cache usage and its peak go to the debug log, in
+// frames. The peak is kept after every frame that drew, so it also covers what
+// a page allocated and let go of between two reports.
 constexpr quint64 kCacheLogFrames = 600;
 
 struct ProcSource {
@@ -133,6 +136,7 @@ void RNSkQtGpuWindow::discard(unsigned int texture, sk_sp<SkSurface> surface) {
 int RNSkQtGpuWindow::contextsCreated() { return contextsMade; }
 int RNSkQtGpuWindow::liveContexts() { return contextsLive; }
 int RNSkQtGpuWindow::liveTextures() { return texturesLive; }
+int RNSkQtGpuWindow::abandonedTextures() { return texturesAbandoned; }
 void RNSkQtGpuWindow::countTextures(int change) { texturesLive += change; }
 int RNSkQtGpuWindow::glErrorsTaken() { return glErrorsSeen; }
 void RNSkQtGpuWindow::countGlError() { ++glErrorsSeen; }
@@ -211,12 +215,25 @@ bool RNSkQtGpuWindow::ensureContext() {
                         interface->hasExtension("GL_EXT_unpack_subimage"))
          : at(2, 1) || interface->hasExtension("GL_ARB_pixel_buffer_object") ||
                interface->hasExtension("GL_EXT_pixel_buffer_object");
-  ++contextsMade;
+  contextNumber_ = ++contextsMade;
   ++contextsLive;
-  qCDebug(lcRNSkQtGpu, "GrDirectContext on Qt's %s %s context",
-          procs.egl ? "EGL" : "non-EGL",
+  peakResources_ = 0;
+  peakBytes_ = 0;
+  qCDebug(lcRNSkQtGpu, "GrDirectContext #%d on Qt's %s %s context",
+          contextNumber_, procs.egl ? "EGL" : "non-EGL",
           current->isOpenGLES() ? "OpenGL ES" : "OpenGL");
   return true;
+}
+
+void RNSkQtGpuWindow::notePeakCacheUsage() {
+  // Diagnostics only; the cheap category check comes first.
+  if (context_ == nullptr || !lcRNSkQtGpu().isDebugEnabled())
+    return;
+  int resources = 0;
+  size_t bytes = 0;
+  context_->getResourceCacheUsage(&resources, &bytes);
+  peakResources_ = std::max(peakResources_, resources);
+  peakBytes_ = std::max(peakBytes_, bytes);
 }
 
 void RNSkQtGpuWindow::freeDiscarded() {
@@ -309,6 +326,7 @@ void RNSkQtGpuWindow::beforeRendering() {
         node->render(context_.get());
       context_->flushAndSubmit();
       handBackToQt();
+      notePeakCacheUsage();
     } else {
       freeDiscarded();
       // The nodes hide their textures, which have no storage.
@@ -322,8 +340,10 @@ void RNSkQtGpuWindow::beforeRendering() {
     int resources = 0;
     size_t bytes = 0;
     context_->getResourceCacheUsage(&resources, &bytes);
-    qCDebug(lcRNSkQtGpu, "Skia GPU resource cache: %d resources, %zu bytes",
-            resources, bytes);
+    qCDebug(lcRNSkQtGpu,
+            "Skia GPU resource cache, context #%d: %d resources, %zu bytes; "
+            "peak %d resources, %zu bytes",
+            contextNumber_, resources, bytes, peakResources_, peakBytes_);
   }
 }
 
@@ -331,8 +351,14 @@ void RNSkQtGpuWindow::invalidated() {
   // Qt deletes the nodes before this; any left give their objects up here.
   for (auto *node : nodes_)
     node->releaseGpuResources();
+  if (context_ != nullptr && lcRNSkQtGpu().isDebugEnabled())
+    qCDebug(lcRNSkQtGpu,
+            "Skia GPU resource cache, context #%d released: peak %d "
+            "resources, %zu bytes",
+            contextNumber_, peakResources_, peakBytes_);
   auto *current = QOpenGLContext::currentContext();
-  if (current != nullptr && (glContext_ == nullptr || current == glContext_)) {
+  if (current != nullptr && (glContext_ == nullptr || current == glContext_) &&
+      !faultForTests(TestFault::InvalidateWithoutContext)) {
     freeDiscarded();
     if (context_ != nullptr) {
       context_->flushAndSubmit();
@@ -353,6 +379,10 @@ void RNSkQtGpuWindow::invalidated() {
     }
     for (auto &item : discarded_)
       item.surface.reset();
+    // Left to the driver: no longer live, but counted.
+    const auto left = static_cast<int>(discarded_.size());
+    texturesLive -= left;
+    texturesAbandoned += left;
     discarded_.clear();
   }
   glContext_ = nullptr;
@@ -360,6 +390,8 @@ void RNSkQtGpuWindow::invalidated() {
   warnedNotCurrent_ = false;
   maxTextureSize_ = 0;
   handBack_ = {};
+  peakResources_ = 0;
+  peakBytes_ = 0;
 }
 
 } // namespace RNSkia

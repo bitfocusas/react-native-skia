@@ -48,6 +48,9 @@ public:
   static int contextsCreated();
   static int liveContexts();
   static int liveTextures();
+  // Textures left to the driver when a scene graph went without its GL
+  // context current; they no longer count as live.
+  static int abandonedTextures();
   // Render thread: a canvas node made or deleted a GL texture.
   static void countTextures(int change);
   // GL errors the canvases took off a context with glGetError, which no later
@@ -64,12 +67,14 @@ public:
   // Test-only fault injection; production code never calls it. The next
   // `times` occurrences of `fault` act as if they failed: a sync without the
   // window's GL context, a texture allocation that fails (and allocates
-  // nothing), Skia's wrap of the texture, or Skia's context on Qt's.
+  // nothing), Skia's wrap of the texture, Skia's context on Qt's, or a scene
+  // graph invalidated without its GL context current.
   enum class TestFault {
     SyncContext,
     TextureAllocation,
     TextureWrap,
-    SkiaContext
+    SkiaContext,
+    InvalidateWithoutContext
   };
   static void injectFaultForTests(TestFault fault, int times = 1);
   // Any thread: true, once per injected time, when `fault` should happen now.
@@ -83,6 +88,7 @@ private:
   bool ensureContext();
   void freeDiscarded();
   void handBackToQt();
+  void notePeakCacheUsage();
 
   struct Discarded {
     unsigned int texture;
@@ -110,6 +116,12 @@ private:
   std::vector<RNSkQtGpuCanvasNode *> nodes_;
   std::vector<Discarded> discarded_;
   quint64 frames_ = 0;
+  // Diagnostics, kept only with rnqt.skia.gpu debug output on: which context
+  // this is (1 for the first made in the process), and the most of Skia's
+  // budgeted resource cache it held after any of its frames.
+  int contextNumber_ = 0;
+  int peakResources_ = 0;
+  size_t peakBytes_ = 0;
 };
 
 } // namespace RNSkia

@@ -16,8 +16,10 @@ Skia output reaches Qt6 through `QQuickItem` and a scene-graph texture.
   The window's `GrDirectContext` is made on first use and freed when the scene
   graph is invalidated. A canvas that cannot get a texture is hidden and warns
   once under the `rnqt.skia.gpu` logging category; with
-  `QT_LOGGING_RULES=rnqt.skia.gpu.debug=true` that category also logs Skia's
-  resource cache usage every 600 frames.
+  `QT_LOGGING_RULES=rnqt.skia.gpu.debug=true` that category also numbers each
+  context and logs Skia's budgeted resource cache usage every 600 frames,
+  with the peak it reached after any frame, and that peak once more when the
+  context is released.
 
 No Graphite, Vulkan, Metal, or Dawn context exists here.
 
