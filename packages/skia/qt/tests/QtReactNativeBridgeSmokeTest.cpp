@@ -7,6 +7,7 @@
 
 #include <QGuiApplication>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QTemporaryFile>
 #include <QtTest/QTest>
 
@@ -25,6 +26,18 @@ class QtReactNativeBridgeSmokeTest final : public QObject {
   Q_OBJECT
 
 private slots:
+  // CTest selects Qt Quick's software scene graph with QT_QUICK_BACKEND
+  // (QSG_RHI_BACKEND only picks an RHI backend in Qt 6.4), so these tests
+  // check the CPU raster path whatever Skia artifact is linked.
+  void initTestCase() {
+    QQuickWindow window;
+    window.resize(16, 16);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QCOMPARE(window.rendererInterface()->graphicsApi(),
+             QSGRendererInterface::Software);
+  }
+
   void pictureRendererSynchronizesJsAndGuiPictureAccess() {
     auto renderer = std::make_shared<RNSkPictureRenderer>([] {}, nullptr);
     SkPictureRecorder recorder;

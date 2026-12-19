@@ -148,7 +148,7 @@ if(RNSK_QT_REACT_NATIVE_INCLUDE_DIRS OR RNSK_QT_REACT_NATIVE_LIBRARIES)
     add_test(NAME rnskia_qt_react_native_smoke
       COMMAND rnskia_qt_react_native_smoke)
     set_tests_properties(rnskia_qt_react_native_smoke PROPERTIES
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software")
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   endif()
 endif()
 
@@ -169,7 +169,7 @@ if(RNSK_QT_BUILD_SMOKE)
     COMMAND rnskia_qt_canvas_qml_integration)
 
   set_tests_properties(rnskia_qt_canvas_smoke rnskia_qt_canvas_qml_integration
-    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software")
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   set_tests_properties(rnskia_qt_canvas_smoke_scale_2 PROPERTIES ENVIRONMENT
-    "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software;QT_SCALE_FACTOR=2")
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_SCALE_FACTOR=2")
 endif()
