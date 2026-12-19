@@ -18,6 +18,7 @@
 #pragma clang diagnostic ignored "-Wdocumentation"
 
 #include "include/core/SkCanvas.h"
+#include "include/core/SkSize.h"
 #include "include/core/SkSurface.h"
 
 #pragma clang diagnostic pop
@@ -40,6 +41,13 @@ public:
    Returns the scaled height of the view
    */
   virtual int getHeight() = 0;
+
+  /**
+   Returns the scaled width and height of the view as one value. A provider
+   whose size changes on another thread than the caller's overrides this, so
+   that a width and a height of two different sizes are never paired.
+   */
+  virtual SkISize getSize() { return SkISize::Make(getWidth(), getHeight()); }
 
   /**
    Render to a canvas
@@ -210,9 +218,10 @@ public:
    */
   sk_sp<SkImage> makeImageSnapshot(SkRect *bounds) {
 
+    const auto size = _canvasProvider->getSize();
     auto provider = std::make_shared<RNSkOffscreenCanvasProvider>(
         getPlatformContext(), std::bind(&RNSkView::requestRedraw, this),
-        _canvasProvider->getWidth(), _canvasProvider->getHeight());
+        size.width(), size.height());
 
     _renderer->renderImmediate(provider);
     return provider->makeSnapshot(bounds);

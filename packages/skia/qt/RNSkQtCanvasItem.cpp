@@ -42,6 +42,9 @@ RNSkQtCanvasItem::RNSkQtCanvasItem() {
 RNSkQtCanvasItem::~RNSkQtCanvasItem() {
   // ~QQuickItem leaves the window after the members are gone.
   disconnect(this, &QQuickItem::windowChanged, this, nullptr);
+  // A snapshot from now on, or one that has yet to read the size, finds no
+  // canvas.
+  sharedPixelSize_->store(0, 0);
   releaseNativeId();
 }
 
@@ -232,6 +235,7 @@ bool RNSkQtCanvasItem::ensureRasterSurface() {
     }
     pixelWidth_ = width;
     pixelHeight_ = height;
+    sharedPixelSize_->store(width, height);
 #ifdef RNSK_QT_GPU
     const bool raster = !gpu_;
 #else

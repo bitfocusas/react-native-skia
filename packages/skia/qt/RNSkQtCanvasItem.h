@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <variant>
@@ -16,6 +19,7 @@
 #include "include/core/SkPicture.h"
 #endif
 #include "include/core/SkRRect.h"
+#include "include/core/SkSize.h"
 #include "include/core/SkSurface.h"
 
 class QSGNode;
@@ -43,6 +47,27 @@ public:
   // have radii that do not.
   using RoundedClip = std::variant<SkRRect, SkPath>;
 
+  // The canvas's pixel size as one value, for threads other than the GUI
+  // thread (a JS-thread snapshot). It outlives the item, which sets it to 0x0
+  // when it goes, so a reader never touches the item and never pairs the
+  // width of one size with the height of another.
+  class PixelSize {
+  public:
+    SkISize load() const {
+      const auto bits = bits_.load(std::memory_order_acquire);
+      return SkISize::Make(static_cast<int32_t>(bits >> 32),
+                           static_cast<int32_t>(bits & 0xffffffffu));
+    }
+    void store(int width, int height) {
+      bits_.store((static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) |
+                      static_cast<uint32_t>(height),
+                  std::memory_order_release);
+    }
+
+  private:
+    std::atomic<uint64_t> bits_{0};
+  };
+
   RNSkQtCanvasItem();
   ~RNSkQtCanvasItem() override;
 
@@ -59,6 +84,10 @@ public:
   void setNativeId(int nativeId);
   int pixelWidth() const;
   int pixelHeight() const;
+  // Any thread; see PixelSize.
+  std::shared_ptr<const PixelSize> sharedPixelSize() const {
+    return sharedPixelSize_;
+  }
   // `blank` says that `draw` leaves the surface transparent; see isBlank().
   bool renderToCanvas(const DrawCallback &draw, bool blank = false);
   // The last draw was a blank one, and the size and the clip are still the
@@ -137,6 +166,8 @@ private:
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
+  const std::shared_ptr<PixelSize> sharedPixelSize_ =
+      std::make_shared<PixelSize>();
   bool surfaceDrawn_ = false;
   bool drawnBlank_ = false;
   bool textureDirty_ = true;

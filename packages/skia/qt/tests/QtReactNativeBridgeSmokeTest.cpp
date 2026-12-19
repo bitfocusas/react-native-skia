@@ -48,6 +48,67 @@ private slots:
     QVERIFY(!sawNull.load());
   }
 
+  // A JS-thread snapshot while the GUI thread resizes the canvas: every
+  // snapshot is one of the canvas's sizes, never the width of one with the
+  // height of the other.
+  void snapshotWhileResizingHasOneOfTheSizes() {
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtCanvasItem item;
+    item.setSize({100, 10});
+    item.setNativeId(44);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    manager.attachPictureView(44, &item);
+    const auto view = ViewRegistry::getInstance().getView(44);
+    QVERIFY(view != nullptr);
+
+    std::atomic<bool> done = false;
+    std::atomic<int> snapshots = 0;
+    std::atomic<int> torn = 0;
+    std::thread js([&]() {
+      while (!done.load()) {
+        const auto image = view->makeImageSnapshot(nullptr);
+        if (image == nullptr)
+          continue;
+        ++snapshots;
+        const auto size = image->dimensions();
+        if (size != SkISize::Make(100, 10) && size != SkISize::Make(10, 100))
+          ++torn;
+      }
+    });
+    for (int resize = 0; resize < 200000; ++resize)
+      item.setSize(resize % 2 ? QSizeF(10, 100) : QSizeF(100, 10));
+    done.store(true);
+    js.join();
+    QVERIFY(snapshots.load() > 0);
+    QCOMPARE(torn.load(), 0);
+    manager.releasePictureView(44);
+    item.releaseNativeId();
+  }
+
+  // A snapshot that holds the view while its canvas goes finds no canvas,
+  // and makes no image, without touching the deleted item.
+  void snapshotAfterTheCanvasIsGoneMakesNoImage() {
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    auto item = std::make_unique<RNSkQtCanvasItem>();
+    item->setSize({32, 16});
+    item->setNativeId(45);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    manager.attachPictureView(45, item.get());
+    const auto view = ViewRegistry::getInstance().getView(45);
+    QVERIFY(view != nullptr);
+    QVERIFY(view->makeImageSnapshot(nullptr) != nullptr);
+    item.reset();
+    QVERIFY(ViewRegistry::getInstance().getView(45) == nullptr);
+    sk_sp<SkImage> image;
+    std::thread js([&]() { image = view->makeImageSnapshot(nullptr); });
+    js.join();
+    QVERIFY(image == nullptr);
+  }
+
   void invalidatedContextDoesNotInvokeDetachedAssetCallback() {
     auto runtime = facebook::hermes::makeHermesRuntime();
     auto callInvoker =
