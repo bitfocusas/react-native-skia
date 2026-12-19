@@ -16,9 +16,9 @@ set(RNSK_QT_REACT_NATIVE_LIBRARIES "" CACHE STRING
     "Semicolon-separated React Native/JSI libraries supplied by Qt host")
 
 set(RNSK_QT_SKIA_ROOT "" CACHE PATH
-    "Root of external Linux CPU-raster Skia artifact")
+    "Root of external Linux Skia artifact (CPU-raster or Ganesh/GL; manifest.json target decides)")
 set(RNSK_QT_SKIA_SYSTEM_LIBRARIES "" CACHE STRING
-    "Extra libraries required by external libskia.a, for example fontconfig;freetype;png;z;dl;pthread")
+    "Extra libraries required by external libskia.a, for example icuuc;icui18n;icudata")
 
 if(NOT RNSK_QT_SKIA_ROOT)
   message(FATAL_ERROR
