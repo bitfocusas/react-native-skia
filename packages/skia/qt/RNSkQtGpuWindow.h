@@ -53,10 +53,12 @@ public:
   // glGetError reports: a test that watches GL errors adds these.
   static int glErrorsTaken();
   static void countGlError();
-  // External-commands blocks begun, and the dirty canvas nodes rendered in
-  // them: one block per window per frame however many canvases changed.
+  // External-commands blocks begun, and canvas pictures replayed into their
+  // textures in them: one block per window per frame however many canvases
+  // changed. Render thread: a node replayed its picture.
   static int externalBlocks();
-  static int canvasesRendered();
+  static int canvasesReplayed();
+  static void countReplay();
 
   // Test-only fault injection; production code never calls it. The next
   // `times` occurrences of `fault` act as if they failed: a sync without the

@@ -175,6 +175,7 @@ void RNSkQtGpuCanvasNode::render(GrDirectContext *context) {
   }
   drawClippedPicture(surface_->getCanvas(), picture_.picture, picture_.clip,
                      picture_.toPixels);
+  RNSkQtGpuWindow::countReplay();
   hide(false);
 }
 
