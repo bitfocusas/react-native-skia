@@ -63,7 +63,12 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Qml Quick)
 add_library(rnskia_qt_skia STATIC IMPORTED GLOBAL)
 set_target_properties(rnskia_qt_skia PROPERTIES
   IMPORTED_LOCATION "${RNSK_QT_SKIA_LIBRARY}"
-  INTERFACE_INCLUDE_DIRECTORIES "${RNSK_QT_SKIA_ROOT}")
+  INTERFACE_INCLUDE_DIRECTORIES "${RNSK_QT_SKIA_ROOT}"
+  # The artifact is a release build (is_debug = false). Without NDEBUG, as in a
+  # Debug host build, Skia's headers would pick SK_DEBUG and lay out classes
+  # differently from libskia.a (GrGLInterface gains GR_GL_CHECK_ERROR members
+  # before fFunctions), and calls through them would crash.
+  INTERFACE_COMPILE_DEFINITIONS SK_RELEASE)
 if(RNSK_QT_GPU)
   # Skia's Ganesh/GL headers compile their declarations only with these.
   set_property(TARGET rnskia_qt_skia APPEND PROPERTY
