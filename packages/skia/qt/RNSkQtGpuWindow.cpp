@@ -8,7 +8,6 @@
 #include <QLoggingCategory>
 #include <QMutex>
 #include <QOpenGLContext>
-#include <QOpenGLExtraFunctions>
 #include <QOpenGLFunctions>
 #include <QQuickWindow>
 #include <QtGui/qopenglcontext_platform.h>
@@ -19,6 +18,16 @@
 #include "include/gpu/ganesh/gl/GrGLDirectContext.h"
 #include "include/gpu/ganesh/gl/GrGLInterface.h"
 #include "include/gpu/ganesh/gl/GrGLTypes.h"
+
+#ifndef GL_PIXEL_PACK_BUFFER
+#define GL_PIXEL_PACK_BUFFER 0x88EB
+#endif
+#ifndef GL_PIXEL_UNPACK_BUFFER
+#define GL_PIXEL_UNPACK_BUFFER 0x88EC
+#endif
+#ifndef GL_EXCLUSIVE_EXT
+#define GL_EXCLUSIVE_EXT 0x8F11
+#endif
 
 // Debug output only when asked for, as with
 // QT_LOGGING_RULES=rnqt.skia.gpu.debug=true.
@@ -173,16 +182,35 @@ bool RNSkQtGpuWindow::ensureContext() {
               procs.egl ? "EGL" : "non-EGL");
     return false;
   }
+  // Which of the state handBackToQt() sets back this context has: the same
+  // version and extension rules Skia's GrGLCaps uses to decide what it uses.
   const auto version = current->format().version();
-  if (current->isOpenGLES() ? version >= qMakePair(3, 0)
-                            : version >= qMakePair(3, 3)) {
-    auto *gl = current->functions();
-    GLint attributes = 0, units = 0;
-    gl->glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &attributes);
-    gl->glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
-    vertexAttributes_ = std::max(attributes, 0);
-    textureUnits_ = std::max(units, 0);
+  const bool es = current->isOpenGLES();
+  const auto at = [&](int major, int minor) {
+    return version >= qMakePair(major, minor);
+  };
+  handBack_ = {};
+  handBack_.interface = interface;
+  // GrGLAssembleInterface resolves the divisor where Skia may draw instanced
+  // (GL 3.2, ARB_instanced_arrays, ES 3.0, EXT_ or ANGLE_instanced_arrays).
+  if (interface->fFunctions.fVertexAttribDivisor) {
+    GLint attributes = 0;
+    current->functions()->glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &attributes);
+    handBack_.vertexAttributes = std::max(attributes, 0);
   }
+  // GrGLCaps::fSamplerObjectSupport.
+  if (es ? at(3, 0)
+         : at(3, 3) || interface->hasExtension("GL_ARB_sampler_objects")) {
+    GLint units = 0;
+    current->functions()->glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+    handBack_.textureUnits = std::max(units, 0);
+  }
+  // GrGLCaps's transfer buffer type: pixel buffer objects.
+  handBack_.pixelBuffers =
+      es ? at(3, 0) || (interface->hasExtension("GL_NV_pixel_buffer_object") &&
+                        interface->hasExtension("GL_EXT_unpack_subimage"))
+         : at(2, 1) || interface->hasExtension("GL_ARB_pixel_buffer_object") ||
+               interface->hasExtension("GL_EXT_pixel_buffer_object");
   ++contextsMade;
   ++contextsLive;
   qCDebug(lcRNSkQtGpu, "GrDirectContext on Qt's %s %s context",
@@ -209,22 +237,44 @@ void RNSkQtGpuWindow::freeDiscarded() {
 }
 
 void RNSkQtGpuWindow::handBackToQt() {
-  // Qt 6.4's GL backend never sets two things it takes to be zero, and
-  // endExternalCommands() restores neither (qrhigles2.cpp, qtbase v6.4.2):
-  // - each vertex attribute's divisor. executeCommandBuffer() starts from
-  //   "no divisor set" and resets only the ones it set itself. On a
-  //   compatibility profile or OpenGL ES context it draws in vertex array
-  //   object 0, which Skia draws in too.
-  // - the sampler object of each texture unit: it never calls glBindSampler.
-  // Ganesh sets both, for example per-instance attributes for a stroke and a
-  // sampler for its atlas. A divisor left on an attribute makes every Qt draw
-  // fetch one vertex: the window shows the clear colour, this frame and every
-  // later one, as Skia does not draw again until a canvas changes.
-  auto *gl = glContext_->extraFunctions();
-  for (int i = 0; i < vertexAttributes_; ++i)
-    gl->glVertexAttribDivisor(GLuint(i), 0);
-  for (int unit = 0; unit < textureUnits_; ++unit)
-    gl->glBindSampler(GLuint(unit), 0);
+  // GL state Qt 6.4's GL backend (qrhigles2.cpp, qtbase v6.4.2) takes to be
+  // at its default without ever setting it, and that Ganesh (GrGLGpu.cpp at
+  // the pinned Skia) can leave changed. endExternalCommands() restores none
+  // of it. Everything else Ganesh changes Qt sets itself before it relies on
+  // it (with each pipeline, clear, viewport, framebuffer, vertex and index
+  // buffer, texture and program it binds), or Ganesh sets back itself.
+  const auto &gl = handBack_.interface->fFunctions;
+  // Vertex attribute divisors. executeCommandBuffer() starts from "no divisor
+  // set" and resets only the ones it set; on a compatibility profile or
+  // OpenGL ES context it draws in vertex array object 0, as Ganesh does.
+  // Ganesh's per-instance attributes (a stroke) left every Qt draw fetching
+  // one vertex: a blank window.
+  for (int i = 0; i < handBack_.vertexAttributes; ++i)
+    gl.fVertexAttribDivisor(GLuint(i), 0);
+  // Sampler objects. Qt never calls glBindSampler; a sampler Ganesh leaves on
+  // a unit overrides the filtering and wrapping of Qt's texture there.
+  for (int unit = 0; unit < handBack_.textureUnits; ++unit)
+    gl.fBindSampler(GLuint(unit), 0);
+  // Unpack alignment. Ganesh's uploads (uploadTexData) set 1 and leave it;
+  // Qt uploads QImages with rows aligned to 4 and sets the alignment only
+  // when it needs another value, so its glyph uploads came out sheared. Qt
+  // reads back only 4-byte RGBA, where the pack alignment does not matter.
+  gl.fPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  // Pixel buffer bindings. Ganesh's buffer transfers leave a buffer bound;
+  // Qt never binds one, and with one bound its uploads and reads would take
+  // their client pointers as offsets into it.
+  if (handBack_.pixelBuffers) {
+    gl.fBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    gl.fBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  }
+  // Dithering. Ganesh turns it off in resetContext(); Qt never sets it and
+  // draws with GL's default, on, as it does without Skia.
+  gl.fEnable(GL_DITHER);
+  // Window rectangles (EXT_window_rectangles), which Ganesh's stencil clips
+  // set and Qt never does: back to none, GL's default. Resolved only where
+  // the extension is.
+  if (gl.fWindowRectangles)
+    gl.fWindowRectangles(GL_EXCLUSIVE_EXT, 0, nullptr);
 }
 
 void RNSkQtGpuWindow::beforeRendering() {
@@ -309,8 +359,7 @@ void RNSkQtGpuWindow::invalidated() {
   contextFailed_ = false;
   warnedNotCurrent_ = false;
   maxTextureSize_ = 0;
-  vertexAttributes_ = 0;
-  textureUnits_ = 0;
+  handBack_ = {};
 }
 
 } // namespace RNSkia

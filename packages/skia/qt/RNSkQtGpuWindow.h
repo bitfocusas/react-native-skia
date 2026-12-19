@@ -7,6 +7,7 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSurface.h"
 #include "include/gpu/ganesh/GrDirectContext.h"
+#include "include/gpu/ganesh/gl/GrGLInterface.h"
 
 class QOpenGLContext;
 class QQuickWindow;
@@ -94,11 +95,18 @@ private:
   bool contextFailed_ = false;
   bool warnedNotCurrent_ = false;
   int maxTextureSize_ = 0;
-  // What handBackToQt() sets back, asked with the context. Zero where the
-  // context has no instancing or sampler objects, as GL before 3.3 and
-  // OpenGL ES 2, which Skia then does not use either.
-  int vertexAttributes_ = 0;
-  int textureUnits_ = 0;
+  // What handBackToQt() sets back on this context, decided with the context
+  // by the rules Skia uses for what it uses: divisors where the context has
+  // instanced arrays, samplers where it has sampler objects, the pixel
+  // buffer bindings where it has pixel buffer objects (by version or
+  // extension). The calls go through Skia's own GL interface.
+  struct HandBack {
+    sk_sp<const GrGLInterface> interface;
+    int vertexAttributes = 0;
+    int textureUnits = 0;
+    bool pixelBuffers = false;
+  };
+  HandBack handBack_;
   std::vector<RNSkQtGpuCanvasNode *> nodes_;
   std::vector<Discarded> discarded_;
   quint64 frames_ = 0;

@@ -28,7 +28,8 @@ headers into standalone Qt target.
 ## External Linux Skia artifact contract
 
 Artifacts are external and intentionally not committed. Build or provide a
-Linux x86_64 Skia CPU-raster artifact with this layout:
+Linux x86_64 Skia artifact, CPU raster or Ganesh/GL (see below), with this
+layout:
 
 ```text
 $RNSK_QT_SKIA_ROOT/
@@ -37,7 +38,7 @@ $RNSK_QT_SKIA_ROOT/
   include/core/SkSurface.h
   modules/                     # RNSkManager JSI module headers
   src/                         # RNSkManager-required Skia private headers
-  lib/libskia.a                # CPU core, JSI modules, codecs, dependencies
+  lib/libskia.a                # core (plus Ganesh/GL), JSI modules, codecs, dependencies
 ```
 
 An artifact must match Qt container C++ ABI and include headers from same
@@ -122,14 +123,15 @@ cmake -S packages/skia/qt -B /tmp/rnskia-qt-build \
   -DRNSK_QT_SKIA_ROOT=/opt/rnskia-skia-linux \
   -DRNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'
 cmake --build /tmp/rnskia-qt-build
-QT_QPA_PLATFORM=offscreen QSG_RHI_BACKEND=software \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   ctest --test-dir /tmp/rnskia-qt-build --output-on-failure
 ```
 
 Smoke test draws opaque pixels, resizes CPU raster surface, redraws, and checks
-snapshot dimensions plus pixels. `QSG_RHI_BACKEND=software` keeps Qt headless
-scene graph on software backend, so the canvas takes the CPU raster path with
-either artifact.
+snapshot dimensions plus pixels. `QT_QUICK_BACKEND=software` selects Qt
+Quick's software scene graph (in Qt 6.4 `QSG_RHI_BACKEND` only picks an RHI
+backend and cannot select it), so the canvas takes the CPU raster path with either
+artifact.
 
 ## Qt host registration and lifecycle bridge
 
