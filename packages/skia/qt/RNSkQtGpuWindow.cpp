@@ -37,6 +37,8 @@ std::atomic<int> contextsMade{0};
 std::atomic<int> contextsLive{0};
 std::atomic<int> texturesLive{0};
 std::atomic<int> glErrorsSeen{0};
+std::atomic<int> blocksBegun{0};
+std::atomic<int> nodesRendered{0};
 // Injected faults to come, by RNSkQtGpuWindow::TestFault.
 std::atomic<int> faultsToCome[4] = {};
 
@@ -124,6 +126,8 @@ int RNSkQtGpuWindow::liveTextures() { return texturesLive; }
 void RNSkQtGpuWindow::countTextures(int change) { texturesLive += change; }
 int RNSkQtGpuWindow::glErrorsTaken() { return glErrorsSeen; }
 void RNSkQtGpuWindow::countGlError() { ++glErrorsSeen; }
+int RNSkQtGpuWindow::externalBlocks() { return blocksBegun; }
+int RNSkQtGpuWindow::canvasesRendered() { return nodesRendered; }
 
 void RNSkQtGpuWindow::injectFaultForTests(TestFault fault, int times) {
   faultsToCome[static_cast<int>(fault)] = times;
@@ -215,6 +219,10 @@ void RNSkQtGpuWindow::beforeRendering() {
     }
     // Qt's GL commands so far run first; afterwards Qt restores its own state.
     window_->beginExternalCommands();
+    ++blocksBegun;
+    nodesRendered += static_cast<int>(std::count_if(
+        nodes_.begin(), nodes_.end(),
+        [](const RNSkQtGpuCanvasNode *node) { return node->dirty(); }));
     if (ensureContext()) {
       // Qt changed GL state since Skia last drew, and Skia caches it.
       context_->resetContext();
