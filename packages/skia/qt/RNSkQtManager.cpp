@@ -43,6 +43,9 @@ double nowMs() {
 }
 
 // Created and used on the GUI thread, where RNSkView schedules its draws.
+// Only the size is also read on the JS thread (RNSkView::makeImageSnapshot),
+// from the item's PixelSize, never from the item itself: the GUI thread can
+// resize or delete the item meanwhile.
 class RNSkQtCanvasProvider final : public RNSkCanvasProvider {
 public:
   RNSkQtCanvasProvider(RNSkQtCanvasItem *item,
@@ -52,7 +55,8 @@ public:
             item->requestRedraw();
           }
         }),
-        item_(item), maxRedrawRate_(std::move(maxRedrawRate)) {}
+        item_(item), size_(item->sharedPixelSize()),
+        maxRedrawRate_(std::move(maxRedrawRate)) {}
 
   ~RNSkQtCanvasProvider() {
     // The timer is the item's child; the provider can die on another thread.
@@ -63,10 +67,10 @@ public:
 
   void setView(std::weak_ptr<RNSkView> view) { view_ = std::move(view); }
 
-  int getWidth() override { return item_ == nullptr ? 0 : item_->pixelWidth(); }
-  int getHeight() override {
-    return item_ == nullptr ? 0 : item_->pixelHeight();
-  }
+  // Any thread.
+  int getWidth() override { return size_->load().width(); }
+  int getHeight() override { return size_->load().height(); }
+  SkISize getSize() override { return size_->load(); }
   bool renderToCanvas(const std::function<void(SkCanvas *)> &draw) override {
     if (item_ == nullptr) {
       return false;
@@ -122,6 +126,7 @@ private:
   }
 
   QPointer<RNSkQtCanvasItem> item_;
+  std::shared_ptr<const RNSkQtCanvasItem::PixelSize> size_;
   std::shared_ptr<std::atomic<double>> maxRedrawRate_;
   std::weak_ptr<RNSkView> view_;
   QPointer<QTimer> deferred_;

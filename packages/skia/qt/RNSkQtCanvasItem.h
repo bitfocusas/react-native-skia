@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <variant>
@@ -10,8 +13,13 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 
+#include "include/core/SkMatrix.h"
 #include "include/core/SkPath.h"
+#ifdef RNSK_QT_GPU
+#include "include/core/SkPicture.h"
+#endif
 #include "include/core/SkRRect.h"
+#include "include/core/SkSize.h"
 #include "include/core/SkSurface.h"
 
 class QSGNode;
@@ -19,7 +27,12 @@ class SkCanvas;
 
 namespace RNSkia {
 
-// CPU-raster counterpart of RNSkCanvasProvider's render callback contract.
+// Qt Quick host of RNSkCanvasProvider's render callback contract. Draws on
+// one of two paths, picked per window (see usesGpu()):
+// - CPU: each draw rasterizes into an SkSurface on the GUI thread; the frame
+//   uploads it as a texture.
+// - GPU: each draw records an SkPicture on the GUI thread; the render thread
+//   replays it with Skia's Ganesh into a GL texture (RNSkQtGpuWindow).
 class RNSkQtCanvasItem : public QQuickItem {
   Q_OBJECT
   Q_PROPERTY(
@@ -34,16 +47,47 @@ public:
   // have radii that do not.
   using RoundedClip = std::variant<SkRRect, SkPath>;
 
+  // The canvas's pixel size as one value, for threads other than the GUI
+  // thread (a JS-thread snapshot). It outlives the item, which sets it to 0x0
+  // when it goes, so a reader never touches the item and never pairs the
+  // width of one size with the height of another.
+  class PixelSize {
+  public:
+    SkISize load() const {
+      const auto bits = bits_.load(std::memory_order_acquire);
+      return SkISize::Make(static_cast<int32_t>(bits >> 32),
+                           static_cast<int32_t>(bits & 0xffffffffu));
+    }
+    void store(int width, int height) {
+      bits_.store((static_cast<uint64_t>(static_cast<uint32_t>(width)) << 32) |
+                      static_cast<uint32_t>(height),
+                  std::memory_order_release);
+    }
+
+  private:
+    std::atomic<uint64_t> bits_{0};
+  };
+
   RNSkQtCanvasItem();
   ~RNSkQtCanvasItem() override;
 
   RNSkQtCanvasItem(const RNSkQtCanvasItem &) = delete;
   RNSkQtCanvasItem &operator=(const RNSkQtCanvasItem &) = delete;
 
+  // Whether a canvas in `window` draws with Skia's Ganesh on Qt's OpenGL
+  // context: only with the Ganesh/GL artifact (RNSK_QT_GPU) and the window's
+  // scene graph on OpenGL. False while the window cannot tell its graphics
+  // API yet. GUI thread.
+  static bool usesGpu(const QQuickWindow *window);
+
   int nativeId() const;
   void setNativeId(int nativeId);
   int pixelWidth() const;
   int pixelHeight() const;
+  // Any thread; see PixelSize.
+  std::shared_ptr<const PixelSize> sharedPixelSize() const {
+    return sharedPixelSize_;
+  }
   // `blank` says that `draw` leaves the surface transparent; see isBlank().
   bool renderToCanvas(const DrawCallback &draw, bool blank = false);
   // The last draw was a blank one, and the size and the clip are still the
@@ -58,8 +102,10 @@ public:
   std::optional<RoundedClip> roundedClip() const;
   // The surface size or the rounded clip is not the one last drawn. GUI thread.
   bool hasNewShape() const;
+  // The last draw. On the GPU path, the last picture rasterized on the CPU.
   QImage makeSnapshot() const;
-  // How many times renderToCanvas() drew, for tests and diagnostics.
+  // How many times renderToCanvas() drew, on either path, for tests and
+  // diagnostics.
   quint64 rasterCount() const;
 
   // Host calls this on detach; destruction releases any remaining id too.
@@ -96,6 +142,13 @@ protected:
 
 private:
   QSize wantedSurfaceSize() const;
+  bool updatePath();
+  bool hasCanvasLocked() const;
+  SkMatrix toPixelsLocked() const;
+#ifdef RNSK_QT_GPU
+  QSGNode *updateGpuNode(QSGNode *oldNode);
+  QImage rasterizePictureLocked() const;
+#endif
   bool ensureRasterSurface();
   void requestShapeDraw();
   void scheduleShapeDraw();
@@ -113,10 +166,25 @@ private:
   int nativeId_ = 0;
   int pixelWidth_ = 0;
   int pixelHeight_ = 0;
+  const std::shared_ptr<PixelSize> sharedPixelSize_ =
+      std::make_shared<PixelSize>();
   bool surfaceDrawn_ = false;
   bool drawnBlank_ = false;
   bool textureDirty_ = true;
   quint64 rasterCount_ = 0;
+#ifdef RNSK_QT_GPU
+  // The GPU path: no surface_; each draw records picture_ instead. GUI thread
+  // writes; the scene graph copies them in sync. RNSK_QT_GPU is a public
+  // definition of rnskia_qt_canvas, so every user of this header sees it.
+  bool gpu_ = false;
+  sk_sp<SkPicture> picture_;
+  QSize pictureSize_;
+  std::optional<RoundedClip> pictureClip_;
+  SkMatrix pictureToPixels_;
+  quint64 pictureVersion_ = 0;
+  // While the window cannot tell its graphics API yet.
+  QMetaObject::Connection graphicsApiConnection_;
+#endif
   // While a frame has to draw a new shape: its window, in case it hides first.
   QPointer<QQuickWindow> watchedWindow_;
   bool shapeCheckQueued_ = false;

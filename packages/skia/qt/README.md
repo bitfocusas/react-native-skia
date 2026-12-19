@@ -1,9 +1,27 @@
-# Qt6 CPU Raster Canvas Host Bridge
+# Qt6 Canvas Host Bridge
 
-CPU-raster Skia output reaches Qt6 through `QQuickItem` and `QSGTexture`.
-`RNSkQtCanvasItem` keeps an in-memory raster `SkSurface`; each draw copies a
-`QImage` snapshot into a scene-graph texture. Skia does not create or use
-Ganesh, Graphite, OpenGL, Vulkan, Metal, or Dawn contexts here.
+Skia output reaches Qt6 through `QQuickItem` and a scene-graph texture.
+`RNSkQtCanvasItem` draws one of two ways:
+
+- **CPU raster** (the `linux-x86_64-cpu-raster` artifact, or any window not on
+  the OpenGL scene graph): the item keeps an in-memory raster `SkSurface`; each
+  draw copies a `QImage` snapshot into a scene-graph texture.
+- **Ganesh on Qt's OpenGL context** (the `linux-x86_64-ganesh-gl` artifact, in
+  a window whose scene graph is OpenGL): the draw is recorded into an
+  `SkPicture`. `RNSkQtGpuWindow`, one per window, replays every changed
+  canvas's picture into its own GL texture on Qt's render thread, in
+  `QQuickWindow::beforeRendering`, inside one
+  `beginExternalCommands()`/`endExternalCommands()` block per frame, after
+  `GrDirectContext::resetContext()`. `RNSkQtGpuCanvasNode` shows the texture.
+  The window's `GrDirectContext` is made on first use and freed when the scene
+  graph is invalidated. A canvas that cannot get a texture is hidden and warns
+  once under the `rnqt.skia.gpu` logging category; with
+  `QT_LOGGING_RULES=rnqt.skia.gpu.debug=true` that category also numbers each
+  context and logs Skia's budgeted resource cache usage every 600 frames,
+  with the peak it reached after any frame, and that peak once more when the
+  context is released.
+
+No Graphite, Vulkan, Metal, or Dawn context exists here.
 
 `RNSkQtCanvasItem::DrawCallback` matches common `RNSkCanvasProvider` callback
 shape (`std::function<void(SkCanvas *)>`), without pulling React Native/JSI
@@ -12,7 +30,8 @@ headers into standalone Qt target.
 ## External Linux Skia artifact contract
 
 Artifacts are external and intentionally not committed. Build or provide a
-Linux x86_64 Skia CPU-raster artifact with this layout:
+Linux x86_64 Skia artifact, CPU raster or Ganesh/GL (see below), with this
+layout:
 
 ```text
 $RNSK_QT_SKIA_ROOT/
@@ -21,14 +40,35 @@ $RNSK_QT_SKIA_ROOT/
   include/core/SkSurface.h
   modules/                     # RNSkManager JSI module headers
   src/                         # RNSkManager-required Skia private headers
-  lib/libskia.a                # CPU core, JSI modules, codecs, dependencies
+  lib/libskia.a                # core (plus Ganesh/GL), JSI modules, codecs, dependencies
 ```
 
-Build artifact with CPU raster enabled and every GPU backend disabled. It must
-match Qt container C++ ABI and include headers from same Skia revision as
-`libskia.a`. Bridge artifact retains CPU Skottie, SVG, paragraph, JPEG, PNG,
-and WebP APIs required by common `RNSkManager`; it still creates no GPU
-context. Link ICU with `RNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'`.
+An artifact must match Qt container C++ ABI and include headers from same
+Skia revision as `libskia.a`. Bridge artifact retains CPU Skottie, SVG,
+paragraph, JPEG, PNG, and WebP APIs required by common `RNSkManager`. Link ICU
+with `RNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'`.
+
+`manifest.json` `target` names one of two artifacts:
+
+| `target` | GN args | Backends |
+| --- | --- | --- |
+| `linux-x86_64-cpu-raster` | `skia-linux-cpu.gn` | CPU raster only; every GPU backend disabled |
+| `linux-x86_64-ganesh-gl` | `skia-linux-gl.gn` | CPU raster plus Ganesh on OpenGL |
+
+The GL artifact keeps `skia_use_egl` and `skia_use_x11` off, so `libskia.a`
+references no `gl*`, `egl*`, `glX*`, X11, xcb, or Wayland symbol and adds no
+runtime library. Its host must pass Skia a `GrGLInterface` assembled from
+Qt's `QOpenGLContext::getProcAddress` (`GrGLMakeAssembledInterface`).
+`RNSkQtGpuWindow` does that, and answers `nullptr` for names that start with
+`egl` unless the context is EGL (`QNativeInterface::QEGLContext`):
+`glXGetProcAddress` returns a stub for any name, and Skia's EGL queries through
+such a stub crash on xcb.
+
+CMake reads `manifest.json`: target `linux-x86_64-ganesh-gl` sets
+`RNSK_QT_GPU` to `ON` and adds `SK_GANESH` and `SK_GL` to `rnskia_qt_skia`'s
+interface compile definitions. Target `linux-x86_64-cpu-raster`, or an
+artifact without `manifest.json`, leaves `RNSK_QT_GPU` `OFF` and the build
+unchanged. Any other target fails configuration.
 
 ## Reproducible Linux artifact and smoke test
 
@@ -48,7 +88,14 @@ path must not exist. Artifacts stay external.
 ```sh
 git submodule update --init externals/skia externals/depot_tools
 packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux
+RNSK_QT_SKIA_VARIANT=gl \
+  packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux-gl
 ```
+
+`RNSK_QT_SKIA_VARIANT` is `cpu` (default, `skia-linux-cpu.gn`, target
+`linux-x86_64-cpu-raster`) or `gl` (`skia-linux-gl.gn`, target
+`linux-x86_64-ganesh-gl`); any other value fails. Both variants build the same
+ninja targets from the same locked DEPS.
 
 Script requires immutable image reference. Default is pinned local Qt toolchain
 image `react-native-qt@sha256:88a75994099e6e91034fd29def5a2cf719aa5d5d8254e7d1af9b14c8f4dee8a6`.
@@ -59,30 +106,34 @@ RNSK_QT_DOCKER_IMAGE='registry.example/qt6@sha256:...' \
   packages/skia/qt/scripts/build-linux-cpu-skia.sh /tmp/rnskia-skia-linux
 ```
 
-Build uses `skia-linux-cpu.gn`: Ganesh, Graphite, GL, Vulkan, Dawn, ANGLE,
-EGL, X11, and system font backends are disabled. CPU codecs and JSI modules
+CPU build uses `skia-linux-cpu.gn`: Ganesh, Graphite, GL, Vulkan, Dawn, ANGLE,
+EGL, X11, and system font backends are disabled. `skia-linux-gl.gn` differs
+only in `skia_enable_ganesh = true` and `skia_use_gl = true`. CPU codecs and JSI modules
 are retained. Script fetches only locked Skia DEPS required by those modules.
 Bare `depot_tools` GN wrapper expects a separately bootstrapped GN binary, so script uses locked
 Skia checkout's `bin/fetch-gn`; downloaded pinned GN binary is SHA-256 checked
 before execution. Result contains
 `skia-args.gn` and `manifest.json` with locked Skia revision, image digest, GN
-checksum, and artifact checksums. Keep manifest with artifact; verify it before
-external distribution.
+checksum, artifact target, and artifact checksums. Script writes manifest
+before Qt smoke so CMake sees the target. Keep manifest with artifact; verify
+it before external distribution.
 
 To test a separately supplied artifact:
 
 ```sh
 cmake -S packages/skia/qt -B /tmp/rnskia-qt-build \
   -DRNSK_QT_SKIA_ROOT=/opt/rnskia-skia-linux \
-  -DRNSK_QT_SKIA_SYSTEM_LIBRARIES='fontconfig;freetype;png;z;dl;pthread'
+  -DRNSK_QT_SKIA_SYSTEM_LIBRARIES='icuuc;icui18n;icudata'
 cmake --build /tmp/rnskia-qt-build
-QT_QPA_PLATFORM=offscreen QSG_RHI_BACKEND=software \
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
   ctest --test-dir /tmp/rnskia-qt-build --output-on-failure
 ```
 
 Smoke test draws opaque pixels, resizes CPU raster surface, redraws, and checks
-snapshot dimensions plus pixels. `QSG_RHI_BACKEND=software` keeps Qt headless
-scene graph on software backend; no Skia GPU path exists in target.
+snapshot dimensions plus pixels. `QT_QUICK_BACKEND=software` selects Qt
+Quick's software scene graph (in Qt 6.4 `QSG_RHI_BACKEND` only picks an RHI
+backend and cannot select it), so the canvas takes the CPU raster path with either
+artifact.
 
 ## Qt host registration and lifecycle bridge
 
@@ -139,10 +190,10 @@ By default `RNSkQtCanvasItem` sets no clip and no layer of its own. Its frame is
 `QSGSimpleTextureNode` covering `boundingRect()`, so ancestor scene-graph clip
 nodes (for example a React Native Qt View with `overflow: 'hidden'`) clip it
 like any other item, on the software and RHI renderers, through redraws and
-resizes. A future GPU path must keep that: render into a texture node (the
-preferred option, which stays an ordinary clipped node), or, if it uses a
-`QSGRenderNode`, honour the `RenderState` scissor and stencil Qt passes to
-`render()`; a render node that ignores them draws outside clipped ancestors.
+resizes. The GPU path keeps that: `RNSkQtGpuCanvasNode` is a texture node too,
+so it stays an ordinary clipped node. (A `QSGRenderNode` would have to honour
+the `RenderState` scissor and stencil Qt passes to `render()`; one that ignores
+them draws outside clipped ancestors.)
 
 An ancestor that clips to a rounded shape with the stencil leaves a hard edge.
 `setRoundedClip()` takes that shape, in item coordinates, as an `SkRRect` or,
@@ -236,9 +287,10 @@ layout, Fabric descriptor/view registration, and call-invoker lifetime.
 `RNSkQtPlatformContext` supports queued Qt main-thread dispatch, local plain
 paths, `file://`, and `qrc:/` streams, `qCritical` error logging, CPU raster
 offscreen surfaces, and Skia empty custom font manager (font bytes remain usable
-through upstream APIs). Native-view screenshots, video, native buffers, GPU
-textures, and GPU contexts throw explicit unsupported errors. HTTP/network URIs
-are not loaded.
+through upstream APIs). `getDirectContext()` returns `nullptr`, so raster
+image calls from JS (`makeImageSnapshot`, `readPixels`, `makeNonTextureImage`)
+work. Native-view screenshots, video, native buffers, and GPU textures throw
+explicit unsupported errors. HTTP/network URIs are not loaded.
 
 Fabric component descriptor/view registration, TurboModule registration, JS/TS
 exports, input/event bridging, React lifecycle ownership, and production
@@ -255,6 +307,7 @@ packaging remain host responsibilities. Do not register QML `SkiaCanvas` as
 | GitHub CI gate | added | upstream-only `qt-linux-cpu-raster-smoke` job; not run from fork branch |
 | RN Qt/Hermes manager smoke | passed | Clang 18 CMake/link/CTest against installed RN Qt support, Hermes, and real artifact |
 
-Current Qt implementation is CPU-raster only. Ganesh, Graphite, GPU texture
-interop, Wayland GPU scene-graph sharing, and release packaging are out of
-scope until RN Qt/Hermes link validation passes.
+The Qt implementation draws on the CPU raster or, with the Ganesh/GL
+artifact on an OpenGL scene graph, with Ganesh on Qt's own GL context. Graphite,
+GPU textures handed to JS, and release packaging (owned by the React Native Qt
+host) are out of scope.

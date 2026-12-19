@@ -489,25 +489,18 @@ public:
     if (!info) {
       return jsi::Value::null();
     }
-    size_t bytesPerRow = 0;
-    if (count > 4 && !arguments[4].isUndefined()) {
-      bytesPerRow = static_cast<size_t>(arguments[4].asNumber());
-    } else {
-      bytesPerRow = info->minRowBytes();
-    }
-    auto dest =
-        count > 3
-            ? RNSkTypedArray::getTypedArray(runtime, arguments[3], *info)
-            : RNSkTypedArray::getTypedArray(runtime, jsi::Value::null(), *info);
-    if (!dest.isObject()) {
+    // The stride and the destination are checked together, so Skia never
+    // writes past the destination's view, whatever stride JS asks for.
+    const jsi::Value notGiven;
+    const jsi::Value absent = jsi::Value::null();
+    const size_t bytesPerRow =
+        RNSkTypedArray::rowBytes(count > 4 ? arguments[4] : notGiven, *info);
+    auto dest = RNSkTypedArray::getDestination(
+        runtime, count > 3 ? arguments[3] : absent, *info, bytesPerRow);
+    if (dest.pixels == nullptr) {
       return jsi::Value::null();
     }
-    jsi::ArrayBuffer buffer =
-        dest.asObject(runtime)
-            .getProperty(runtime, jsi::PropNameID::forAscii(runtime, "buffer"))
-            .asObject(runtime)
-            .getArrayBuffer(runtime);
-    auto bfrPtr = reinterpret_cast<void *>(buffer.data(runtime));
+    auto bfrPtr = dest.pixels;
 
 #if defined(SK_GRAPHITE)
     // Graphite records draws lazily and offers no synchronous GPU readback. If
@@ -529,14 +522,14 @@ public:
                                          srcX, srcY)) {
         return jsi::Value::null();
       }
-      return dest;
+      return std::move(dest.array);
     }
 #endif
 
     if (!_canvas->readPixels(*info, bfrPtr, bytesPerRow, srcX, srcY)) {
       return jsi::Value::null();
     }
-    return dest;
+    return std::move(dest.array);
   }
 
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {

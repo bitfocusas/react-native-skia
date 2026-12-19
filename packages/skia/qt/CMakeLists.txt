@@ -16,9 +16,9 @@ set(RNSK_QT_REACT_NATIVE_LIBRARIES "" CACHE STRING
     "Semicolon-separated React Native/JSI libraries supplied by Qt host")
 
 set(RNSK_QT_SKIA_ROOT "" CACHE PATH
-    "Root of external Linux CPU-raster Skia artifact")
+    "Root of external Linux Skia artifact (CPU-raster or Ganesh/GL; manifest.json target decides)")
 set(RNSK_QT_SKIA_SYSTEM_LIBRARIES "" CACHE STRING
-    "Extra libraries required by external libskia.a, for example fontconfig;freetype;png;z;dl;pthread")
+    "Extra libraries required by external libskia.a, for example icuuc;icui18n;icudata")
 
 if(NOT RNSK_QT_SKIA_ROOT)
   message(FATAL_ERROR
@@ -36,18 +36,55 @@ if(NOT EXISTS "${RNSK_QT_SKIA_LIBRARY}")
     "Missing ${RNSK_QT_SKIA_LIBRARY} in RNSK_QT_SKIA_ROOT.")
 endif()
 
+# manifest.json from scripts/build-linux-cpu-skia.sh names the artifact's
+# backend. linux-x86_64-ganesh-gl turns RNSK_QT_GPU on; an artifact without a
+# manifest (the CI gate builds one) is CPU raster.
+set(RNSK_QT_GPU OFF)
+set(RNSK_QT_SKIA_MANIFEST "${RNSK_QT_SKIA_ROOT}/manifest.json")
+if(EXISTS "${RNSK_QT_SKIA_MANIFEST}")
+  file(READ "${RNSK_QT_SKIA_MANIFEST}" _rnsk_qt_manifest)
+  string(JSON RNSK_QT_SKIA_TARGET ERROR_VARIABLE _rnsk_qt_manifest_error
+    GET "${_rnsk_qt_manifest}" target)
+  if(_rnsk_qt_manifest_error)
+    message(FATAL_ERROR
+      "${RNSK_QT_SKIA_MANIFEST} has no target: ${_rnsk_qt_manifest_error}")
+  endif()
+  if(RNSK_QT_SKIA_TARGET STREQUAL "linux-x86_64-ganesh-gl")
+    set(RNSK_QT_GPU ON)
+  elseif(NOT RNSK_QT_SKIA_TARGET STREQUAL "linux-x86_64-cpu-raster")
+    message(FATAL_ERROR
+      "Unknown Skia artifact target in ${RNSK_QT_SKIA_MANIFEST}: ${RNSK_QT_SKIA_TARGET}")
+  endif()
+endif()
+message(STATUS "RNSkia Qt Skia artifact GPU (Ganesh/GL): ${RNSK_QT_GPU}")
+
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Qml Quick)
 
 add_library(rnskia_qt_skia STATIC IMPORTED GLOBAL)
 set_target_properties(rnskia_qt_skia PROPERTIES
   IMPORTED_LOCATION "${RNSK_QT_SKIA_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${RNSK_QT_SKIA_ROOT}")
+if(RNSK_QT_GPU)
+  # Skia's Ganesh/GL headers compile their declarations only with these.
+  set_property(TARGET rnskia_qt_skia APPEND PROPERTY
+    INTERFACE_COMPILE_DEFINITIONS SK_GANESH SK_GL)
+endif()
 
 add_library(rnskia_qt_canvas STATIC
   RNSkQtCanvasItem.cpp
   RNSkQtCanvasItem.h
   RNSkQtQmlRegistration.cpp
-  RNSkQtQmlRegistration.h)
+  RNSkQtQmlRegistration.h
+  RNSkQtRoundedClip.h)
+if(RNSK_QT_GPU)
+  # The GPU canvas path: Ganesh on Qt's OpenGL context, on the render thread.
+  target_sources(rnskia_qt_canvas PRIVATE
+    RNSkQtGpuCanvasNode.cpp
+    RNSkQtGpuCanvasNode.h
+    RNSkQtGpuWindow.cpp
+    RNSkQtGpuWindow.h)
+  target_compile_definitions(rnskia_qt_canvas PUBLIC RNSK_QT_GPU=1)
+endif()
 target_compile_features(rnskia_qt_canvas PUBLIC cxx_std_17)
 target_include_directories(rnskia_qt_canvas PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(rnskia_qt_canvas
@@ -111,7 +148,7 @@ if(RNSK_QT_REACT_NATIVE_INCLUDE_DIRS OR RNSK_QT_REACT_NATIVE_LIBRARIES)
     add_test(NAME rnskia_qt_react_native_smoke
       COMMAND rnskia_qt_react_native_smoke)
     set_tests_properties(rnskia_qt_react_native_smoke PROPERTIES
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software")
+      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   endif()
 endif()
 
@@ -132,7 +169,7 @@ if(RNSK_QT_BUILD_SMOKE)
     COMMAND rnskia_qt_canvas_qml_integration)
 
   set_tests_properties(rnskia_qt_canvas_smoke rnskia_qt_canvas_qml_integration
-    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software")
+    PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
   set_tests_properties(rnskia_qt_canvas_smoke_scale_2 PROPERTIES ENVIRONMENT
-    "QT_QPA_PLATFORM=offscreen;QSG_RHI_BACKEND=software;QT_SCALE_FACTOR=2")
+    "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;QT_SCALE_FACTOR=2")
 endif()

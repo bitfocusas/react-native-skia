@@ -235,6 +235,13 @@ public:
         runtime, [context = std::move(context), view, bounds](
                      jsi::Runtime &runtime,
                      std::shared_ptr<RNJsi::JsiPromises::Promise> promise) {
+          // The view is unregistered once its canvas is gone (for example
+          // unmounted while JS still holds its ref): reject, as the sync
+          // call throws.
+          if (view == nullptr) {
+            promise->reject("No Skia View currently available.");
+            return;
+          }
           context->runOnMainThread([&runtime, view = std::move(view),
                                     promise = std::move(promise),
                                     context = std::move(context), bounds]() {

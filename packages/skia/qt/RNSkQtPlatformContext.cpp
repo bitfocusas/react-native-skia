@@ -123,9 +123,10 @@ const TextureInfo RNSkQtPlatformContext::getTexture(sk_sp<SkImage>) {
   unsupported("GPU textures");
 }
 
-GrDirectContext *RNSkQtPlatformContext::getDirectContext() {
-  unsupported("GPU contexts");
-}
+// Callers on the JS and GUI threads get no GPU context: a GrDirectContext is
+// not thread-safe, and the GPU build keeps its contexts on Qt's render thread.
+// Skia's raster-image calls (makeRasterImage, readPixels) accept nullptr.
+GrDirectContext *RNSkQtPlatformContext::getDirectContext() { return nullptr; }
 #endif
 
 void RNSkQtPlatformContext::releaseNativeBuffer(uint64_t) {
