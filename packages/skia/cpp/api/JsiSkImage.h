@@ -290,25 +290,18 @@ public:
             ? *JsiSkImageInfo::fromValue(runtime, arguments[2])
             : SkImageInfo::MakeN32(getObject()->width(), getObject()->height(),
                                    getObject()->imageInfo().alphaType());
-    size_t bytesPerRow = 0;
-    if (count > 4 && !arguments[4].isUndefined()) {
-      bytesPerRow = static_cast<size_t>(arguments[4].asNumber());
-    } else {
-      bytesPerRow = info.minRowBytes();
-    }
-    auto dest =
-        count > 3
-            ? RNSkTypedArray::getTypedArray(runtime, arguments[3], info)
-            : RNSkTypedArray::getTypedArray(runtime, jsi::Value::null(), info);
-    if (!dest.isObject()) {
+    // The stride and the destination are checked together, so Skia never
+    // writes past the destination's view, whatever stride JS asks for.
+    const jsi::Value notGiven;
+    const jsi::Value absent = jsi::Value::null();
+    const size_t bytesPerRow =
+        RNSkTypedArray::rowBytes(count > 4 ? arguments[4] : notGiven, info);
+    auto dest = RNSkTypedArray::getDestination(
+        runtime, count > 3 ? arguments[3] : absent, info, bytesPerRow);
+    if (dest.pixels == nullptr) {
       return jsi::Value::null();
     }
-    jsi::ArrayBuffer buffer =
-        dest.asObject(runtime)
-            .getProperty(runtime, jsi::PropNameID::forAscii(runtime, "buffer"))
-            .asObject(runtime)
-            .getArrayBuffer(runtime);
-    auto bfrPtr = reinterpret_cast<void *>(buffer.data(runtime));
+    auto bfrPtr = dest.pixels;
 
 #if defined(SK_GRAPHITE)
     // Graphite offers no synchronous GPU readback, so fall back to a CPU raster
@@ -327,7 +320,7 @@ public:
       return jsi::Value::null();
     }
 #endif
-    return dest;
+    return std::move(dest.array);
   }
 
   std::variant<std::nullptr_t, std::shared_ptr<JsiSkImage>>
