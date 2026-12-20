@@ -155,7 +155,11 @@ public:
             requirePixelDensity(pixelDensity))),
         manager(std::make_shared<RNSkManager>(
             &runtime, requireCallInvoker(std::move(jsCallInvoker)), context)),
-        owner(&runtime) {}
+        owner(&runtime) {
+    // This runtime's pictures set before their views register stay its own:
+    // another runtime alive at the same time numbers its views the same way.
+    ViewRegistry::getInstance().scopePendingTo(owner);
+  }
 
   ~Impl() {
     // Prevent detached asset workers from entering JSI callbacks while manager
@@ -175,8 +179,8 @@ public:
       ViewRegistry::getInstance().forgetUnregistered(nativeId);
     }
     // Properties this runtime set on ids whose views never registered (a
-    // canvas that never mounted) would reach the next runtime's view with
-    // that id, and keep their pictures alive.
+    // canvas that never mounted) would keep their pictures alive. Only this
+    // runtime's are removed; another runtime's on the same ids stay.
     ViewRegistry::getInstance().removeOwnedBy(owner);
   }
 
@@ -245,7 +249,7 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
     std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
         ->setPicture(std::move(retained));
   }
-  impl_->manager->registerSkiaView(nativeId, view);
+  impl_->manager->registerSkiaView(nativeId, view, impl_->owner);
   impl_->usedIds.insert(nativeId);
 
   Impl::AttachedView attached;

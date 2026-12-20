@@ -281,6 +281,58 @@ private slots:
     item.releaseNativeId();
   }
 
+  // Two runtimes alive at once both set a picture on the same id before its
+  // view registers; each picture's cull rect tells them apart. Destroying the
+  // first drops only its own picture: the second runtime's view still starts
+  // with the second runtime's picture.
+  void pendingPictureSurvivesAnotherRuntimesTeardown() {
+    constexpr size_t id = 48;
+    const auto setPicture = [](facebook::jsi::Runtime &runtime, int side) {
+      runtime.evaluateJavaScript(
+          std::make_shared<facebook::jsi::StringBuffer>(
+              "(function () {"
+              "  const rect = SkiaApi.XYWHRect(0, 0, " +
+              std::to_string(side) + ", " + std::to_string(side) +
+              ");"
+              "  const recorder = SkiaApi.PictureRecorder();"
+              "  recorder.beginRecording(rect).drawRect(rect, SkiaApi.Paint());"
+              "  SkiaViewApi.setJsiProperty(48, 'picture',"
+              "    recorder.finishRecordingAsPicture());"
+              "})();"),
+          "overlapping-picture.js");
+    };
+
+    auto runtimeA = facebook::hermes::makeHermesRuntime();
+    auto managerA = std::make_unique<RNSkQtManager>(
+        *runtimeA,
+        std::make_shared<facebook::react::TestCallInvoker>(*runtimeA), 1.0f);
+    auto runtimeB = facebook::hermes::makeHermesRuntime();
+    RNSkQtManager managerB(
+        *runtimeB,
+        std::make_shared<facebook::react::TestCallInvoker>(*runtimeB), 1.0f);
+
+    setPicture(*runtimeA, 3);
+    setPicture(*runtimeB, 5);
+    managerA.reset();
+    runtimeA.reset();
+
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    managerB.attachPictureView(id, &item);
+    const auto view = std::static_pointer_cast<RNSkPictureView>(
+        ViewRegistry::getInstance().getView(id));
+    QVERIFY(view != nullptr);
+    const auto picture =
+        std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
+            ->getPicture();
+    QVERIFY(picture != nullptr);
+    QCOMPARE(picture->cullRect().width(), 5.0f);
+    managerB.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
   // A new size or clip is in the very next frame, drawn once with the last
   // values, and waits neither for the event loop nor for the redraw rate.
   // grabWindow() renders a frame without running the event loop.
