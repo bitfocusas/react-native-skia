@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -53,24 +54,91 @@ public:
   // When `revive` is true (registration paths), a previously unregistered id
   // becomes valid again; otherwise calls for unregistered ids receive a
   // transient info object that is not stored in the registry.
+  //
+  // `owner` is the runtime making the call, or nullptr. For an owner scoped
+  // with scopePendingTo(), properties set on an id without a registered view
+  // are kept apart per (owner, id), and registering a view with that owner
+  // takes that owner's properties only. Several runtimes that number their
+  // views the same way then cannot take or drop each other's pending
+  // properties. Without a scoped owner, behaviour is unchanged: one entry per
+  // id.
   template <typename F>
-  auto withViewInfo(size_t id, F &&func, bool revive = false)
+  auto withViewInfo(size_t id, F &&func, bool revive = false,
+                    const void *owner = nullptr)
       -> decltype(func(std::shared_ptr<RNSkViewInfo>())) {
     std::unique_lock<std::shared_mutex> lock(_mutex);
     if (revive) {
       _unregistered.erase(id);
     }
+    const bool scoped =
+        owner != nullptr && _scopedOwners.find(owner) != _scopedOwners.end();
     auto it = _registry.find(id);
     std::shared_ptr<RNSkViewInfo> info;
-    if (it != _registry.end()) {
+    if (it != _registry.end() &&
+        (!scoped || revive || it->second->view != nullptr)) {
       info = it->second;
-    } else {
+    } else if (_unregistered.find(id) != _unregistered.end()) {
       info = std::make_shared<RNSkViewInfo>();
-      if (_unregistered.find(id) == _unregistered.end()) {
-        _registry[id] = info;
+    } else if (!scoped || revive) {
+      info = std::make_shared<RNSkViewInfo>();
+      _registry[id] = info;
+    } else {
+      auto &pending = _pending[{owner, id}];
+      if (pending == nullptr) {
+        pending = std::make_shared<RNSkViewInfo>();
+      }
+      info = pending;
+    }
+    if (scoped && revive) {
+      const auto pending = _pending.find({owner, id});
+      if (pending != _pending.end()) {
+        for (auto &[name, value] : pending->second->props) {
+          info->props.insert_or_assign(name, std::move(value));
+        }
+        _pending.erase(pending);
       }
     }
     return func(info);
+  }
+
+  // Forgets that `id` was unregistered. A tombstone guards against late
+  // updates from the runtime that owned the view; once that runtime is gone,
+  // a later runtime numbering its views the same way must be able to set
+  // properties on the id before its view registers.
+  void forgetUnregistered(size_t id) {
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    _unregistered.erase(id);
+  }
+
+  // Keeps the properties `owner` sets on ids without a registered view apart
+  // from other runtimes' (see withViewInfo). Call it before the runtime can
+  // set properties, and removeOwnedBy() when the runtime goes away.
+  void scopePendingTo(const void *owner) {
+    if (owner == nullptr) {
+      return;
+    }
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    _scopedOwners.insert(owner);
+  }
+
+  // Removes the properties `owner` set on ids whose view never registered
+  // (a canvas that never mounted), and ends its scope. Other runtimes'
+  // pending properties, even on the same ids, stay. Call it when the owning
+  // runtime goes away, or its values (pictures retaining their images) would
+  // stay in this process-wide registry.
+  void removeOwnedBy(const void *owner) {
+    if (owner == nullptr) {
+      return;
+    }
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    _scopedOwners.erase(owner);
+    for (auto it = _pending.begin(); it != _pending.end();) {
+      if (it->first.first == owner) {
+        it = _pending.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
 
   // Read-only lookup: never creates a registry entry.
@@ -84,6 +152,7 @@ public:
     std::unique_lock<std::shared_mutex> lock(_mutex);
     _registry.clear();
     _unregistered.clear();
+    _pending.clear();
   }
 
 private:
@@ -91,6 +160,10 @@ private:
   mutable std::shared_mutex _mutex;
   std::unordered_map<size_t, std::shared_ptr<RNSkViewInfo>> _registry;
   std::unordered_set<size_t> _unregistered;
+  // Runtimes whose pending properties are kept per (runtime, id).
+  std::unordered_set<const void *> _scopedOwners;
+  std::map<std::pair<const void *, size_t>, std::shared_ptr<RNSkViewInfo>>
+      _pending;
 };
 
 class RNSkJsiViewApi : public JsiSkNativeObject<RNSkJsiViewApi> {
@@ -127,7 +200,8 @@ public:
 
     // Safely execute operations while holding the registry lock
     ViewRegistry::getInstance().withViewInfo(
-        nativeId, [&](std::shared_ptr<RNSkViewInfo> info) {
+        nativeId,
+        [&](std::shared_ptr<RNSkViewInfo> info) {
           auto name = arguments[1].asString(runtime).utf8(runtime);
           info->props.insert_or_assign(
               arguments[1].asString(runtime).utf8(runtime),
@@ -140,7 +214,8 @@ public:
             info->props.clear();
           }
           return nullptr; // Return type for template deduction
-        });
+        },
+        false, &runtime);
 
     return jsi::Value::undefined();
   }
@@ -324,8 +399,11 @@ public:
    * Registers a skia view
    * @param nativeId Id of view to register
    * @param view View to register
+   * @param owner Runtime registering it, for a runtime scoped with
+   * ViewRegistry::scopePendingTo(); takes that runtime's pending properties
    */
-  void registerSkiaView(size_t nativeId, std::shared_ptr<RNSkView> view) {
+  void registerSkiaView(size_t nativeId, std::shared_ptr<RNSkView> view,
+                        const void *owner = nullptr) {
     ViewRegistry::getInstance().withViewInfo(
         nativeId,
         [&](std::shared_ptr<RNSkViewInfo> info) {
@@ -337,7 +415,7 @@ public:
 
           return nullptr;
         },
-        /* revive= */ true);
+        /* revive= */ true, owner);
   }
 
   /**

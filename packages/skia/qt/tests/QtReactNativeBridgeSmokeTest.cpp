@@ -200,6 +200,139 @@ private slots:
     item.releaseNativeId();
   }
 
+  // Every runtime numbers its canvases from the same start, and a canvas may
+  // set its first picture before its view registers. An id an earlier,
+  // destroyed manager used must take that picture in the next runtime.
+  void nextRuntimeSetsAPictureBeforeItsViewRegisters() {
+    constexpr size_t id = 46;
+    const auto picture = [] {
+      const auto view = std::static_pointer_cast<RNSkPictureView>(
+          ViewRegistry::getInstance().getView(id));
+      return view == nullptr ? nullptr
+                             : std::static_pointer_cast<RNSkPictureRenderer>(
+                                   view->getRenderer())
+                                   ->getPicture();
+    };
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    {
+      auto runtime = facebook::hermes::makeHermesRuntime();
+      auto callInvoker =
+          std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+      RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+      manager.attachPictureView(id, &item);
+      manager.releasePictureView(id);
+    }
+
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    runtime->evaluateJavaScript(
+        std::make_shared<facebook::jsi::StringBuffer>(
+            "const recorder = SkiaApi.PictureRecorder();"
+            "recorder.beginRecording();"
+            "SkiaViewApi.setJsiProperty(46, 'picture',"
+            "  recorder.finishRecordingAsPicture());"),
+        "first-picture.js");
+    manager.attachPictureView(id, &item);
+    QVERIFY(picture() != nullptr);
+    manager.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
+  // A picture set on an id whose view never registers (a canvas that is
+  // never mounted) stays pending in the process-wide registry. It belongs to
+  // the runtime that set it: once that runtime's manager is gone, the next
+  // runtime's view with the same id starts blank.
+  void pendingPictureOfADestroyedRuntimeIsDropped() {
+    constexpr size_t id = 47;
+    {
+      auto runtime = facebook::hermes::makeHermesRuntime();
+      auto callInvoker =
+          std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+      RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+      runtime->evaluateJavaScript(
+          std::make_shared<facebook::jsi::StringBuffer>(
+              "const recorder = SkiaApi.PictureRecorder();"
+              "recorder.beginRecording();"
+              "SkiaViewApi.setJsiProperty(47, 'picture',"
+              "  recorder.finishRecordingAsPicture());"),
+          "pending-picture.js");
+    }
+
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    manager.attachPictureView(id, &item);
+    const auto view = std::static_pointer_cast<RNSkPictureView>(
+        ViewRegistry::getInstance().getView(id));
+    QVERIFY(view != nullptr);
+    QVERIFY(std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
+                ->getPicture() == nullptr);
+    manager.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
+  // Two runtimes alive at once both set a picture on the same id before its
+  // view registers; each picture's cull rect tells them apart. Destroying the
+  // first drops only its own picture: the second runtime's view still starts
+  // with the second runtime's picture.
+  void pendingPictureSurvivesAnotherRuntimesTeardown() {
+    constexpr size_t id = 48;
+    const auto setPicture = [](facebook::jsi::Runtime &runtime, int side) {
+      runtime.evaluateJavaScript(
+          std::make_shared<facebook::jsi::StringBuffer>(
+              "(function () {"
+              "  const rect = SkiaApi.XYWHRect(0, 0, " +
+              std::to_string(side) + ", " + std::to_string(side) +
+              ");"
+              "  const recorder = SkiaApi.PictureRecorder();"
+              "  recorder.beginRecording(rect).drawRect(rect, SkiaApi.Paint());"
+              "  SkiaViewApi.setJsiProperty(48, 'picture',"
+              "    recorder.finishRecordingAsPicture());"
+              "})();"),
+          "overlapping-picture.js");
+    };
+
+    auto runtimeA = facebook::hermes::makeHermesRuntime();
+    auto managerA = std::make_unique<RNSkQtManager>(
+        *runtimeA,
+        std::make_shared<facebook::react::TestCallInvoker>(*runtimeA), 1.0f);
+    auto runtimeB = facebook::hermes::makeHermesRuntime();
+    RNSkQtManager managerB(
+        *runtimeB,
+        std::make_shared<facebook::react::TestCallInvoker>(*runtimeB), 1.0f);
+
+    setPicture(*runtimeA, 3);
+    setPicture(*runtimeB, 5);
+    managerA.reset();
+    runtimeA.reset();
+
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    managerB.attachPictureView(id, &item);
+    const auto view = std::static_pointer_cast<RNSkPictureView>(
+        ViewRegistry::getInstance().getView(id));
+    QVERIFY(view != nullptr);
+    const auto picture =
+        std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
+            ->getPicture();
+    QVERIFY(picture != nullptr);
+    QCOMPARE(picture->cullRect().width(), 5.0f);
+    managerB.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
   // A new size or clip is in the very next frame, drawn once with the last
   // values, and waits neither for the event loop nor for the redraw rate.
   // grabWindow() renders a frame without running the event loop.

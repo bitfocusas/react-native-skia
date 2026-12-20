@@ -37,8 +37,10 @@ public:
    * Registers a RNSkView with the given native id
    * @param nativeId Native view id
    * @param view View to register
+   * @param owner See RNSkJsiViewApi::registerSkiaView
    */
-  void registerSkiaView(size_t nativeId, std::shared_ptr<RNSkView> view);
+  void registerSkiaView(size_t nativeId, std::shared_ptr<RNSkView> view,
+                        const void *owner = nullptr);
 
   /**
    * Unregisters the RNSkView from the list of registered views

@@ -43,8 +43,9 @@ RNSkManager::~RNSkManager() {
 }
 
 void RNSkManager::registerSkiaView(size_t nativeId,
-                                   std::shared_ptr<RNSkView> view) {
-  _viewApi->registerSkiaView(nativeId, std::move(view));
+                                   std::shared_ptr<RNSkView> view,
+                                   const void *owner) {
+  _viewApi->registerSkiaView(nativeId, std::move(view), owner);
 }
 
 void RNSkManager::unregisterSkiaView(size_t nativeId) {

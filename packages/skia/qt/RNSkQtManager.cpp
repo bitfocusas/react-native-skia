@@ -6,12 +6,14 @@
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <QMetaObject>
 #include <QPointer>
 #include <QTimer>
 
+#include "RNSkJsiViewApi.h"
 #include "RNSkManager.h"
 #include "RNSkPictureView.h"
 #include "RNSkQtCanvasItem.h"
@@ -149,9 +151,15 @@ public:
        std::shared_ptr<facebook::react::CallInvoker> jsCallInvoker,
        float pixelDensity)
       : context(std::make_shared<RNSkQtPlatformContext>(
-            requireCallInvoker(jsCallInvoker), requirePixelDensity(pixelDensity))),
+            requireCallInvoker(jsCallInvoker),
+            requirePixelDensity(pixelDensity))),
         manager(std::make_shared<RNSkManager>(
-            &runtime, requireCallInvoker(std::move(jsCallInvoker)), context)) {}
+            &runtime, requireCallInvoker(std::move(jsCallInvoker)), context)),
+        owner(&runtime) {
+    // This runtime's pictures set before their views register stay its own:
+    // another runtime alive at the same time numbers its views the same way.
+    ViewRegistry::getInstance().scopePendingTo(owner);
+  }
 
   ~Impl() {
     // Prevent detached asset workers from entering JSI callbacks while manager
@@ -163,6 +171,17 @@ public:
       QObject::disconnect(attached.newShapeConnection);
       manager->unregisterSkiaView(nativeId);
     }
+    // Every runtime numbers its canvases from the same start, so the next
+    // runtime in this process reuses these ids. On Qt a canvas sets its first
+    // picture before its view registers, which an id left unregistered here
+    // would drop.
+    for (const auto nativeId : usedIds) {
+      ViewRegistry::getInstance().forgetUnregistered(nativeId);
+    }
+    // Properties this runtime set on ids whose views never registered (a
+    // canvas that never mounted) would keep their pictures alive. Only this
+    // runtime's are removed; another runtime's on the same ids stay.
+    ViewRegistry::getInstance().removeOwnedBy(owner);
   }
 
   // Removes registry entry and picture view. Returns last submitted picture.
@@ -184,7 +203,11 @@ public:
 
   std::shared_ptr<RNSkQtPlatformContext> context;
   std::shared_ptr<RNSkManager> manager;
+  // This runtime: identifies its entries in ViewRegistry, never dereferenced.
+  const facebook::jsi::Runtime *owner;
   std::unordered_map<size_t, AttachedView> views;
+  // Every id attached by this manager's runtime.
+  std::unordered_set<size_t> usedIds;
   // Pictures of detached, not yet released views. Picture payload stays
   // JSI-owned elsewhere; this keeps only the last drawn reference.
   std::unordered_map<size_t, sk_sp<SkPicture>> retainedPictures;
@@ -226,7 +249,8 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
     std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
         ->setPicture(std::move(retained));
   }
-  impl_->manager->registerSkiaView(nativeId, view);
+  impl_->manager->registerSkiaView(nativeId, view, impl_->owner);
+  impl_->usedIds.insert(nativeId);
 
   Impl::AttachedView attached;
   attached.item = item;
