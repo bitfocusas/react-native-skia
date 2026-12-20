@@ -39,8 +39,17 @@ const nativeDrawOnscreen = (
   SkiaViewApi.setJsiProperty(nativeId, "picture", picture);
 };
 
+// On Qt the mapper's closure is a plain JS closure on the JS thread, so it
+// can read this token when it runs.
+type MapperToken = { live: boolean };
+
 class NativeReanimatedContainer extends Container {
   private mapperId: number | null = null;
+  // Qt only: cleared when the mapper is stopped. stopMapper removes the
+  // mapper only in the next animation frame, while the next picture is drawn
+  // at once; a shared value changing in between must not let the old mapper
+  // draw over it.
+  private mapperToken: MapperToken | null = null;
   private picture: SkPicture;
 
   constructor(
@@ -51,22 +60,27 @@ class NativeReanimatedContainer extends Container {
     this.picture = Skia.Picture.MakePicture(null)!;
   }
 
-  unmount() {
-    super.unmount();
+  private stopMapper() {
+    if (this.mapperToken !== null) {
+      this.mapperToken.live = false;
+      this.mapperToken = null;
+    }
     if (this.mapperId !== null) {
-      // The mapper closure retains the recorder and its resources (e.g.
-      // images) on the UI runtime and keeps updating the picture of an
-      // unmounted view — stop it or it leaks for the lifetime of the app.
       Rea.stopMapper(this.mapperId);
       this.mapperId = null;
     }
   }
 
+  unmount() {
+    super.unmount();
+    // The mapper closure retains the recorder and its resources (e.g.
+    // images) on the UI runtime and keeps updating the picture of an
+    // unmounted view — stop it or it leaks for the lifetime of the app.
+    this.stopMapper();
+  }
+
   redraw() {
-    if (this.mapperId !== null) {
-      Rea.stopMapper(this.mapperId);
-      this.mapperId = null;
-    }
+    this.stopMapper();
     if (this.unmounted) {
       return;
     }
@@ -85,7 +99,18 @@ class NativeReanimatedContainer extends Container {
       })();
     }
     // Animate
-    if (sharedValues.length > 0) {
+    if (sharedValues.length > 0 && DRAW_FIRST_PICTURE_INLINE) {
+      const token: MapperToken = { live: true };
+      this.mapperToken = token;
+      this.mapperId = Rea.startMapper(() => {
+        "worklet";
+        if (!token.live) {
+          return;
+        }
+        sharedRecorder.applyUpdates(sharedValues);
+        nativeDrawOnscreen(nativeId, sharedRecorder, picture);
+      }, sharedValues);
+    } else if (sharedValues.length > 0) {
       this.mapperId = Rea.startMapper(() => {
         "worklet";
         sharedRecorder.applyUpdates(sharedValues);
