@@ -1,3 +1,5 @@
+import { Platform } from "react-native";
+
 import Rea from "../external/reanimated/ReanimatedProxy";
 import type { Skia, SkPicture } from "../skia/types";
 import {
@@ -16,6 +18,12 @@ import "../views/api";
 
 // create local reference for `strictGlobal` option in Worklets
 const { SkiaViewApi } = globalThis;
+
+// React Native Qt runs Reanimated and Worklets in their JS implementation:
+// the UI runtime is the JS runtime, so drawing here is legal, and runOnUI
+// would only wait for the next requestAnimationFrame. A mounted canvas would
+// stay blank until then, so on Qt the first picture is drawn at once.
+const DRAW_FIRST_PICTURE_INLINE = (Platform.OS as string) === "qt";
 
 const nativeDrawOnscreen = (
   nativeId: number,
@@ -68,10 +76,14 @@ class NativeReanimatedContainer extends Container {
     const sharedValues = recorder.getSharedValues();
     const sharedRecorder = recorder.getRecorder();
     // Draw first frame
-    Rea.runOnUI(() => {
-      "worklet";
+    if (DRAW_FIRST_PICTURE_INLINE) {
       nativeDrawOnscreen(nativeId, sharedRecorder, picture);
-    })();
+    } else {
+      Rea.runOnUI(() => {
+        "worklet";
+        nativeDrawOnscreen(nativeId, sharedRecorder, picture);
+      })();
+    }
     // Animate
     if (sharedValues.length > 0) {
       this.mapperId = Rea.startMapper(() => {
