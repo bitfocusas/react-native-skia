@@ -6,12 +6,14 @@
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <QMetaObject>
 #include <QPointer>
 #include <QTimer>
 
+#include "RNSkJsiViewApi.h"
 #include "RNSkManager.h"
 #include "RNSkPictureView.h"
 #include "RNSkQtCanvasItem.h"
@@ -163,6 +165,13 @@ public:
       QObject::disconnect(attached.newShapeConnection);
       manager->unregisterSkiaView(nativeId);
     }
+    // Every runtime numbers its canvases from the same start, so the next
+    // runtime in this process reuses these ids. On Qt a canvas sets its first
+    // picture before its view registers, which an id left unregistered here
+    // would drop.
+    for (const auto nativeId : usedIds) {
+      ViewRegistry::getInstance().forgetUnregistered(nativeId);
+    }
   }
 
   // Removes registry entry and picture view. Returns last submitted picture.
@@ -185,6 +194,8 @@ public:
   std::shared_ptr<RNSkQtPlatformContext> context;
   std::shared_ptr<RNSkManager> manager;
   std::unordered_map<size_t, AttachedView> views;
+  // Every id attached by this manager's runtime.
+  std::unordered_set<size_t> usedIds;
   // Pictures of detached, not yet released views. Picture payload stays
   // JSI-owned elsewhere; this keeps only the last drawn reference.
   std::unordered_map<size_t, sk_sp<SkPicture>> retainedPictures;
@@ -227,6 +238,7 @@ void RNSkQtManager::attachPictureView(size_t nativeId, RNSkQtCanvasItem *item) {
         ->setPicture(std::move(retained));
   }
   impl_->manager->registerSkiaView(nativeId, view);
+  impl_->usedIds.insert(nativeId);
 
   Impl::AttachedView attached;
   attached.item = item;

@@ -73,6 +73,15 @@ public:
     return func(info);
   }
 
+  // Forgets that `id` was unregistered. A tombstone guards against late
+  // updates from the runtime that owned the view; once that runtime is gone,
+  // a later runtime numbering its views the same way must be able to set
+  // properties on the id before its view registers.
+  void forgetUnregistered(size_t id) {
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    _unregistered.erase(id);
+  }
+
   // Read-only lookup: never creates a registry entry.
   std::shared_ptr<RNSkView> getView(size_t id) {
     std::shared_lock<std::shared_mutex> lock(_mutex);

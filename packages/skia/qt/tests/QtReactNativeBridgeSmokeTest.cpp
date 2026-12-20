@@ -200,6 +200,49 @@ private slots:
     item.releaseNativeId();
   }
 
+  // Every runtime numbers its canvases from the same start, and a canvas may
+  // set its first picture before its view registers. An id an earlier,
+  // destroyed manager used must take that picture in the next runtime.
+  void nextRuntimeSetsAPictureBeforeItsViewRegisters() {
+    constexpr size_t id = 46;
+    const auto picture = [] {
+      const auto view = std::static_pointer_cast<RNSkPictureView>(
+          ViewRegistry::getInstance().getView(id));
+      return view == nullptr ? nullptr
+                             : std::static_pointer_cast<RNSkPictureRenderer>(
+                                   view->getRenderer())
+                                   ->getPicture();
+    };
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    {
+      auto runtime = facebook::hermes::makeHermesRuntime();
+      auto callInvoker =
+          std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+      RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+      manager.attachPictureView(id, &item);
+      manager.releasePictureView(id);
+    }
+
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    runtime->evaluateJavaScript(
+        std::make_shared<facebook::jsi::StringBuffer>(
+            "const recorder = SkiaApi.PictureRecorder();"
+            "recorder.beginRecording();"
+            "SkiaViewApi.setJsiProperty(46, 'picture',"
+            "  recorder.finishRecordingAsPicture());"),
+        "first-picture.js");
+    manager.attachPictureView(id, &item);
+    QVERIFY(picture() != nullptr);
+    manager.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
   // A new size or clip is in the very next frame, drawn once with the last
   // values, and waits neither for the event loop nor for the redraw rate.
   // grabWindow() renders a frame without running the event loop.
