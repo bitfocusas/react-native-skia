@@ -26,6 +26,9 @@ using RNSkViewInfo = struct RNSkViewInfo {
   RNSkViewInfo() { view = nullptr; }
   std::shared_ptr<RNSkView> view;
   std::unordered_map<std::string, RNJsi::ViewProperty> props;
+  // The runtime whose SkiaViewApi created this entry, or nullptr. Only
+  // compared, never dereferenced.
+  const void *owner = nullptr;
 };
 
 class ViewRegistry {
@@ -53,8 +56,10 @@ public:
   // When `revive` is true (registration paths), a previously unregistered id
   // becomes valid again; otherwise calls for unregistered ids receive a
   // transient info object that is not stored in the registry.
+  // A stored entry this call creates records `owner` (see removeOwnedBy).
   template <typename F>
-  auto withViewInfo(size_t id, F &&func, bool revive = false)
+  auto withViewInfo(size_t id, F &&func, bool revive = false,
+                    const void *owner = nullptr)
       -> decltype(func(std::shared_ptr<RNSkViewInfo>())) {
     std::unique_lock<std::shared_mutex> lock(_mutex);
     if (revive) {
@@ -67,6 +72,7 @@ public:
     } else {
       info = std::make_shared<RNSkViewInfo>();
       if (_unregistered.find(id) == _unregistered.end()) {
+        info->owner = owner;
         _registry[id] = info;
       }
     }
@@ -80,6 +86,25 @@ public:
   void forgetUnregistered(size_t id) {
     std::unique_lock<std::shared_mutex> lock(_mutex);
     _unregistered.erase(id);
+  }
+
+  // Removes the entries `owner` created that no view has registered for:
+  // properties set on an id whose view never mounted. Call it when the
+  // owning runtime goes away, or a later runtime that numbers its views the
+  // same way would get them, and their values (pictures retaining their
+  // images) would stay in this process-wide registry.
+  void removeOwnedBy(const void *owner) {
+    if (owner == nullptr) {
+      return;
+    }
+    std::unique_lock<std::shared_mutex> lock(_mutex);
+    for (auto it = _registry.begin(); it != _registry.end();) {
+      if (it->second->owner == owner && it->second->view == nullptr) {
+        it = _registry.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
 
   // Read-only lookup: never creates a registry entry.
@@ -136,7 +161,8 @@ public:
 
     // Safely execute operations while holding the registry lock
     ViewRegistry::getInstance().withViewInfo(
-        nativeId, [&](std::shared_ptr<RNSkViewInfo> info) {
+        nativeId,
+        [&](std::shared_ptr<RNSkViewInfo> info) {
           auto name = arguments[1].asString(runtime).utf8(runtime);
           info->props.insert_or_assign(
               arguments[1].asString(runtime).utf8(runtime),
@@ -149,7 +175,8 @@ public:
             info->props.clear();
           }
           return nullptr; // Return type for template deduction
-        });
+        },
+        false, &runtime);
 
     return jsi::Value::undefined();
   }

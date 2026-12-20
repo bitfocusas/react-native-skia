@@ -151,9 +151,11 @@ public:
        std::shared_ptr<facebook::react::CallInvoker> jsCallInvoker,
        float pixelDensity)
       : context(std::make_shared<RNSkQtPlatformContext>(
-            requireCallInvoker(jsCallInvoker), requirePixelDensity(pixelDensity))),
+            requireCallInvoker(jsCallInvoker),
+            requirePixelDensity(pixelDensity))),
         manager(std::make_shared<RNSkManager>(
-            &runtime, requireCallInvoker(std::move(jsCallInvoker)), context)) {}
+            &runtime, requireCallInvoker(std::move(jsCallInvoker)), context)),
+        owner(&runtime) {}
 
   ~Impl() {
     // Prevent detached asset workers from entering JSI callbacks while manager
@@ -172,6 +174,10 @@ public:
     for (const auto nativeId : usedIds) {
       ViewRegistry::getInstance().forgetUnregistered(nativeId);
     }
+    // Properties this runtime set on ids whose views never registered (a
+    // canvas that never mounted) would reach the next runtime's view with
+    // that id, and keep their pictures alive.
+    ViewRegistry::getInstance().removeOwnedBy(owner);
   }
 
   // Removes registry entry and picture view. Returns last submitted picture.
@@ -193,6 +199,8 @@ public:
 
   std::shared_ptr<RNSkQtPlatformContext> context;
   std::shared_ptr<RNSkManager> manager;
+  // This runtime: identifies its entries in ViewRegistry, never dereferenced.
+  const facebook::jsi::Runtime *owner;
   std::unordered_map<size_t, AttachedView> views;
   // Every id attached by this manager's runtime.
   std::unordered_set<size_t> usedIds;

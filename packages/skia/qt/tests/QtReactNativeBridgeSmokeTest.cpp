@@ -243,6 +243,44 @@ private slots:
     item.releaseNativeId();
   }
 
+  // A picture set on an id whose view never registers (a canvas that is
+  // never mounted) stays pending in the process-wide registry. It belongs to
+  // the runtime that set it: once that runtime's manager is gone, the next
+  // runtime's view with the same id starts blank.
+  void pendingPictureOfADestroyedRuntimeIsDropped() {
+    constexpr size_t id = 47;
+    {
+      auto runtime = facebook::hermes::makeHermesRuntime();
+      auto callInvoker =
+          std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+      RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+      runtime->evaluateJavaScript(
+          std::make_shared<facebook::jsi::StringBuffer>(
+              "const recorder = SkiaApi.PictureRecorder();"
+              "recorder.beginRecording();"
+              "SkiaViewApi.setJsiProperty(47, 'picture',"
+              "  recorder.finishRecordingAsPicture());"),
+          "pending-picture.js");
+    }
+
+    auto runtime = facebook::hermes::makeHermesRuntime();
+    auto callInvoker =
+        std::make_shared<facebook::react::TestCallInvoker>(*runtime);
+    RNSkQtManager manager(*runtime, callInvoker, 1.0f);
+    RNSkQtCanvasItem item;
+    item.setWidth(8);
+    item.setHeight(8);
+    item.setNativeId(id);
+    manager.attachPictureView(id, &item);
+    const auto view = std::static_pointer_cast<RNSkPictureView>(
+        ViewRegistry::getInstance().getView(id));
+    QVERIFY(view != nullptr);
+    QVERIFY(std::static_pointer_cast<RNSkPictureRenderer>(view->getRenderer())
+                ->getPicture() == nullptr);
+    manager.releasePictureView(id);
+    item.releaseNativeId();
+  }
+
   // A new size or clip is in the very next frame, drawn once with the last
   // values, and waits neither for the event loop nor for the redraw rate.
   // grabWindow() renders a frame without running the event loop.
